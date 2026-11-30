@@ -61,6 +61,40 @@ class ProductListingTemplateServiceTest {
                     ProductListingTemplateService.publicationDescription(capture, body));
         }
     }
+    @Test void v2PrefersStoredDescriptionRegardlessOfTheParcelSwitch() {
+        var db = mock(JdbcTemplate.class);
+        var service = new ProductListingTemplateService(db, new ObjectMapper());
+        var selected = new ProductListingTemplateService.Template("TIKTOK_SHOP", "Style A", false, "Saved description",
+                BigDecimal.ONE, BigDecimal.ONE, BigDecimal.ONE, BigDecimal.ONE, 5, null);
+        when(db.query(contains("capture_template_id=?"), any(RowMapper.class), eq("org-a"), eq("TIKTOK_SHOP"), eq("CAPTURE"), eq("style-a")))
+                .thenReturn(List.of(selected));
+        var snapshot = service.snapshot("org-a", "TIKTOK", printCapture());
+        assertEquals("Saved description", snapshot.get("description"));
+        assertEquals(false, snapshot.get("enabled"));
+        var body = new LinkedHashMap<String,Object>(Map.of("weightGrams", "350"));
+        ProductListingTemplateService.apply(body, snapshot);
+        assertEquals("350", body.get("weightGrams"));
+        assertEquals("Saved description", ProductListingTemplateService.publicationDescription(printCapture(), body));
+    }
+
+    @Test void v2UnsavedStyleCanUseTheCompanyDescriptionEvenWithParcelsDisabled() {
+        var db = mock(JdbcTemplate.class);
+        var service = new ProductListingTemplateService(db, new ObjectMapper());
+        var common = new ProductListingTemplateService.Template("TIKTOK_SHOP", "Shared", false, "Shared description",
+                BigDecimal.ONE, BigDecimal.ONE, BigDecimal.ONE, BigDecimal.ONE, 2);
+        when(db.query(contains("capture_template_id=''"), any(RowMapper.class), eq("org-a"), eq("TIKTOK_SHOP"), eq("CAPTURE")))
+                .thenReturn(List.of(common));
+        var snapshot = service.snapshot("org-a", "TIKTOK", printCapture());
+        assertEquals("Shared description", snapshot.get("description"));
+        assertFalse(snapshot.containsKey("weightGrams"));
+        assertEquals("source description", service.snapshot("org-a","TIKTOK",capture("{}")).get("description"));
+    }
+
+    private ProductCapture printCapture() {
+        return new ProductCapture("org-a","user","print-production-hash","fingerprint","SHOPEE","https://shopee.ph/p",null,"1",
+                "Printed T-shirt","source description","Women > T-shirts",null,"PHP",BigDecimal.TEN,BigDecimal.TEN,
+                "{}", "{\"printProductionTemplateId\":\"style-a\"}");
+    }
     @Test void sourceMeasurementsSurviveMarketingDescriptionReplacement() {
         var json=new ObjectMapper();
         var original="Size (cm) Chest Length\\nS 80 55\\nM 84 57";
@@ -168,7 +202,21 @@ class ProductListingTemplateServiceTest {
         var snapshot=Map.<String,Object>of("enabled",true,"description","saved","weightGrams","200");
         when(db.query(anyString(),any(RowMapper.class),eq("org-a"),eq("capture-a"),eq("workflow-key")))
                 .thenReturn(List.of(Map.of("listingTemplateSnapshot",snapshot)));
-        assertEquals(snapshot,service.publishSnapshot("org-a","capture-a","workflow-key","SHOPEE",capture("{}")));
+        assertEquals(snapshot,service.publishSnapshot("org-a","capture-a","workflow-key","SHOPEE","shop-a",capture("{}")));
         verify(service,never()).get(anyString(),anyString());
+    }
+
+    @Test void v2PublishUsesTheQueuedDescriptionAcrossTemplateEdits() {
+        var db = mock(JdbcTemplate.class);
+        var service = new ProductListingTemplateService(db, new ObjectMapper());
+        String workflow = "60d15765-273c-4339-8110-42d8bc511474";
+        var snapshot = Map.<String,Object>of("enabled", false, "description", "Queued text", "captureTemplateId", "style-a");
+        when(db.query(contains("id=? AND destination_platform=?"),any(RowMapper.class),
+                eq("org-a"),eq("capture-a"),eq(workflow),eq("TIKTOK"),eq("shop-a"),eq("shop-a")))
+                .thenReturn(List.of(Map.of("listingTemplateSnapshot",snapshot)));
+        assertEquals(snapshot,service.publishSnapshot("org-a","capture-a","wf-"+workflow+"-publish","TIKTOK","shop-a",printCapture()));
+        verify(db).query(contains("shop_id=?"),any(RowMapper.class),
+                eq("org-a"),eq("capture-a"),eq(workflow),eq("TIKTOK"),eq("shop-a"),eq("shop-a"));
+        verifyNoMoreInteractions(db);
     }
 }

@@ -2168,7 +2168,7 @@
       <header><div><small>LISTING TEMPLATE</small><h2 id="listing-template-title">定制模板配置</h2></div><button type="button" id="close-product-listing-templates" aria-label="关闭模板配置">✕</button></header>
       <div class="listing-template-tabs" role="tablist" aria-label="平台模板"><button type="button" role="tab" aria-selected="true" data-listing-platform="SHOPEE">Shopee · 虾皮</button><button type="button" role="tab" aria-selected="false" data-listing-platform="TIKTOK_SHOP">TikTok Shop</button></div>
       <div class="listing-template-body">
-        <label class="listing-template-toggle"><span><strong>自动应用模板</strong><small>新采集商品及已有未提交商品上传时，使用目标平台的详情与包裹规格。</small></span><input type="checkbox" id="listing-template-enabled"></label>
+        <label class="listing-template-toggle"><span><strong id="listing-template-toggle-label">自动应用模板</strong><small id="listing-template-toggle-hint">新采集商品及已有未提交商品上传时，使用目标平台的详情与包裹规格。</small></span><input type="checkbox" id="listing-template-enabled"></label>
         <label>模板名称<input id="listing-template-name" maxlength="100" required></label>
         <div class="listing-template-specs">
           <label>重量 / kg<input id="listing-template-weight" type="number" min="0.001" max="1000" step="0.001" required></label>
@@ -2191,7 +2191,7 @@
           <p id="listing-warehouse-status" class="listing-template-note" role="status">优先平台默认发货仓；没有默认时优先海外仓。</p>
           <p class="listing-template-note">只使用当前店铺已启用的发货仓，不使用退货仓。可选择其他仓库并保存。</p>
         </section>
-        <label>详情文案<textarea id="listing-template-description" rows="12" maxlength="9000" translate="no"></textarea></label>
+        <label>详情文案<textarea id="listing-template-description" rows="12" maxlength="9000" translate="no" aria-describedby="listing-template-description-priority"></textarea><small id="listing-template-description-priority" hidden>上架优先使用此文案。留空时使用采集链接的原商品描述。</small></label>
         <section id="listing-template-chart" class="listing-logistics-section" aria-label="尺码图" hidden>
           <header><strong>尺码图</strong></header>
           <img id="listing-template-chart-preview" alt="当前平台尺码图" hidden>
@@ -2219,7 +2219,7 @@
   <script src="/product-bulk-history.js?v=20261123-print-task-list-1" defer></script>
   <script src="/video-script-terminal.js?v=languages-20260921-2" defer></script>
   <link rel="stylesheet" href="/product-listing-templates.css?v=20261123-print-production-1">
-  <script src="/product-listing-templates.js?v=20261123-print-production-1" defer></script>
+  <script src="/product-listing-templates.js?v=20261129-description-priority" defer></script>
   <script src="/incremental-dom.js?v=20261021-2" defer></script>
   <script src="/incremental-charts.js?v=20261021-1" defer></script>
   <script src="/video-direct-downloads.js?v=20261102-direct-download-1" defer></script>

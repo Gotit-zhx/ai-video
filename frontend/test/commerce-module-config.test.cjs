@@ -60,3 +60,36 @@ test('a late old-organization response cannot populate another organization',asy
   await assert.rejects(first,/已变更/);
   assert.equal(f.api.get('SHOPEE').name,'Another');
 });
+
+test('the selected style explains description priority even when parcel settings are off', async () => {
+  const {JSDOM} = require('../../scripts/ci/qa/node_modules/jsdom');
+  const dom = new JSDOM(fs.readFileSync(require.resolve('../index.html'), 'utf8'), {runScripts:'outside-only'});
+  const {window} = dom;
+  try {
+    window.eval(fs.readFileSync(require.resolve('../product-listing-templates.js'),'utf8'));
+    const byId = id => window.document.getElementById(id);
+    const style = {
+      name:'Company template',version:5,description:'Saved product description',enabled:false,
+      weightGrams:250,packageLengthCm:30,packageWidthCm:25,packageHeightCm:2
+    };
+    window.ProductListingTemplates.init({
+      getUser:() => ({organizationId:'org'}), canEdit:() => true,
+      getCapture:() => null,
+      api: async url => url.includes('/shops') ? {data:[]} : {
+        data:[{...style,platform:'SHOPEE'}, {...style,platform:'TIKTOK_SHOP'}]
+      }
+    });
+    const scope = {id:'style-a',exists:() => true};
+    window.ProductListingTemplates.mountInline(byId('ct-listing-host'),scope);
+    await new Promise(setImmediate);
+    window.document.querySelector('[data-listing-platform="TIKTOK_SHOP"]').click();
+    await new Promise(setImmediate);
+    assert.equal(byId('listing-template-toggle-label').textContent,'应用模板包裹规格');
+    assert.equal(byId('listing-template-enabled').checked,false);
+    assert.equal(byId('listing-template-description').value,style.description);
+    assert.equal(byId('listing-template-description-priority').hidden,false);
+    assert.match(byId('listing-template-description-priority').textContent,/优先使用/);
+  } finally {
+    window.close();
+  }
+});

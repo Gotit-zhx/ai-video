@@ -115,7 +115,7 @@ class ProductCaptureServiceTest {
         when(skuMapper.selectList(any())).thenReturn(sized ? List.of(first, second) : List.of(first));
         when(captureMapper.selectOne(any())).thenReturn(source, (ProductCapture) null);
         when(print.results(source.getId(), user)).thenReturn(List.of(
-                new CommerceSampleService.CaptureResult("photo", "artwork", "READY", "/artwork.png", "")));
+                new CommerceSampleService.CaptureResult("photo", "artwork", "READY", "/artwork.png", "", false)));
         var sizes = sized ? List.of(
                 new ProductCaptureTemplateService.Size(java.util.UUID.randomUUID().toString(), "Small", "S",
                         BigDecimal.valueOf(88), BigDecimal.valueOf(62), null, null),

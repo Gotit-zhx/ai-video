@@ -307,6 +307,10 @@
     platform = 'SHOPEE';
     const form = byId('product-listing-template-form');
     form.reset();
+    byId('listing-template-toggle-label').textContent = captureTemplateId ? '应用模板包裹规格' : '自动应用模板';
+    byId('listing-template-toggle-hint').textContent = captureTemplateId ? '上架时使用此模板的包裹重量和尺寸。'
+      : '新采集商品及已有未提交商品上传时，使用目标平台的详情与包裹规格。';
+    byId('listing-template-description-priority').hidden = !captureTemplateId;
     byId('listing-template-error').textContent = '';
     byId('listing-template-status').textContent = '正在读取模板…';
     const unsaved = inlineScope && !inlineScope.exists();

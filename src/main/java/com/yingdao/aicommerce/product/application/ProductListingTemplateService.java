@@ -15,10 +15,13 @@ import java.math.BigDecimal;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /** Organization-scoped listing content, independent of print/design templates. */
 @Service
 public class ProductListingTemplateService {
+    private static final Pattern WORKFLOW_PUBLISH_KEY =
+            Pattern.compile("wf-([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})-publish");
     public static final String SHOPEE_DESCRIPTION = """
             We specialize in stretchable, body-hugging, curve-enhancing outfits made for every Filipina who wants to feel confident, sexy, and comfortable at the same time.
 
@@ -99,7 +102,8 @@ public class ProductListingTemplateService {
         if (!(body.get("enabled") instanceof Boolean enabled)) throw bad("请选择是否自动应用模板");
         String name = text(body.get("name")), description = text(body.get("description"));
         if (name.isBlank() || name.length() > 100) throw bad("模板名称需为 1–100 个字符");
-        if (description.length() > 9000 || enabled && description.isBlank()) throw bad("启用的详情文案需为 1–9000 个字符");
+        if (description.length() > 9000) throw bad("详情文案最多 9000 个字符");
+        if (captureTemplateId.isEmpty() && enabled && description.isBlank()) throw bad("启用的详情文案需为 1–9000 个字符");
         BigDecimal weight = positive(body.get("weightGrams"), "重量", 3, 1_000_000);
         BigDecimal length = positive(body.get("packageLengthCm"), "包装长度", 2, 1000);
         BigDecimal width = positive(body.get("packageWidthCm"), "包装宽度", 2, 1000);
@@ -151,7 +155,8 @@ public class ProductListingTemplateService {
         snapshot.put("name", template.name());
         snapshot.put("version", template.version());
         snapshot.put("enabled", template.enabled());
-        String description = template.enabled() ? template.description() : originalDescription(capture);
+        boolean useTemplateDescription = scope.isEmpty() ? template.enabled() : !text(template.description()).isBlank();
+        String description = useTemplateDescription ? template.description() : originalDescription(capture);
         var measurements = ProductPrintProductionService.sizeMeasurements(capture, json);
         if (!measurements.isEmpty()) {
             description = description.stripTrailing() + "\n\nSize measurements\n" + String.join("\n", measurements);
@@ -171,7 +176,17 @@ public class ProductListingTemplateService {
     }
 
     public Map<String, Object> publishSnapshot(String organizationId, String captureId, String key,
-                                               String destination, ProductCapture capture) {
+                                               String destination, String shopId, ProductCapture capture) {
+        var workflow = WORKFLOW_PUBLISH_KEY.matcher(key);
+        if (workflow.matches() && !ProductPrintProductionService.templateId(capture, json).isEmpty()) {
+            var queued = db.query("""
+                    SELECT request_json FROM product_publish_workflows
+                    WHERE organization_id=? AND capture_id=? AND id=? AND destination_platform=?
+                      AND (shop_id=? OR (shop_id IS NULL AND request_json->>'$.shopId'=?))
+                    """, (rs, n) -> read(rs.getString(1)), organizationId, captureId, workflow.group(1),
+                    destination, shopId, shopId);
+            if (!queued.isEmpty()) return snapshotFrom(queued.getFirst());
+        }
         var saved = db.query("""
                 SELECT request_json FROM product_publish_workflows
                 WHERE organization_id=? AND capture_id=? AND idempotency_key=?

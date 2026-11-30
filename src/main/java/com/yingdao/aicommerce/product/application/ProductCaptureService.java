@@ -785,7 +785,7 @@ public class ProductCaptureService {
         if (listingTemplates != null) {
             var snapshot = existing != null
                     ? ProductListingTemplateService.snapshotFrom(readMap(existing.getRequestJson()))
-                    : listingTemplates.publishSnapshot(principal.organizationId(), id, key, destination, capture);
+                    : listingTemplates.publishSnapshot(principal.organizationId(), id, key, destination, shopId, capture);
             ProductListingTemplateService.apply(body, snapshot);
         } else body.remove("listingTemplateSnapshot");
         if (listingLogistics != null && "SHOPEE".equals(destination)) {
