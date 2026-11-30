@@ -95,10 +95,11 @@ public class ProductPrintProductionService {
         BigDecimal priceMin = sourceSkus.stream().map(ProductCaptureSku::getPrice).min(Comparator.naturalOrder()).orElseThrow();
         BigDecimal priceMax = sourceSkus.stream().map(ProductCaptureSku::getPrice).max(Comparator.naturalOrder()).orElseThrow();
         byte[] bytes = imageBytes(image);
+        String compositionHash = CommerceImageArchive.sha(bytes);
         String org = user.organizationId();
         String hash = CommerceImageArchive.sha(json.writeValueAsBytes(List.of(
                 "source-specs", user.userId(), sourceId, source.getId(), source.getVersion(), settings.resultId(), templateId,
-                template.version(), CommerceImageArchive.sha(bytes), SKU_ORDER)));
+                template.version(), compositionHash, SKU_ORDER)));
         String key = KEY_PREFIX + hash;
         ProductCapture existing = captureMapper.selectOne(query(org, key));
         if (existing != null) {
@@ -121,7 +122,7 @@ public class ProductPrintProductionService {
                 "requiredSkuImageCount", 1, "coveredSkuImageCount", 1, "issues", List.of()));
         var measurements = sizes.stream().map(ProductPrintProductionService::measurementLine)
                 .filter(line -> !line.isEmpty()).toList();
-        var pattern = naming.printArtworkCode(org, settings.resultId());
+        var pattern = naming.printCompositionCode(org, settings.resultId(), compositionHash);
         String skuStyle = style.isEmpty() ? pattern.style() : style;
         var attributes = sourceSkus.stream()
                 .map(sku -> json.readValue(sku.getAttributesJson(), new TypeReference<Map<String, Object>>() {}))

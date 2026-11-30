@@ -341,9 +341,7 @@
     activeResult = result.id;
     print = null;
     renderResults(); updateActions();
-    canvas.hidden = true;
-    get('download').disabled = get('arrange').disabled = true;
-    status('preview-state', '正在读取印花…');
+    clearPreview('正在读取印花…');
     try {
       const image = await loadImage(result.imageUrl);
       if (run !== printRevision) return;
@@ -798,16 +796,16 @@
   for (const name of Object.keys(positionDefaults)) get(name).addEventListener('input', () => updatePosition());
   get('reset-position').addEventListener('click', () => updatePosition(true));
   get('produce').addEventListener('click', async () => {
-    if (preparation || !capture || !activeResult || canvas.dataset.preview !== 'composition'
+    if (preparation || !capture || !activeResult || !print || !base || canvas.hidden || canvas.dataset.preview !== 'composition'
         || !hasAnyPermission('product:publish')) return;
     const template = templates.find(item => item.id === get('style').value);
     if (!template) return;
     const pending = {captureId: capture.captureId, resultId: activeResult, templateId: template.id,
-      templateVersion: template.version, org: currentUser?.organizationId};
+      templateVersion: template.version, org: currentUser?.organizationId, print, base};
     const current = () => preparation === pending && currentUser?.organizationId === pending.org
       && capture?.captureId === pending.captureId && activeResult === pending.resultId
       && get('style').value === pending.templateId && location.hash.split('?')[0] === '#product-print-capture'
-      && canvas.dataset.preview === 'composition';
+      && print === pending.print && base === pending.base && !canvas.hidden && canvas.dataset.preview === 'composition';
     preparation = pending;
     get('produce').disabled = true;
     status('production-status', '正在读取采集规格…');

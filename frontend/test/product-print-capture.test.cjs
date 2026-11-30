@@ -354,3 +354,32 @@ test('outline dragging and resizing update placement and the adjusted PNG goes t
   assert.equal(app.bulk[0].draft.printProduction, true);
   assert.equal(get('production-status').hidden, true);
 });
+
+test('switching print results blocks submission until the new composition is ready', async t => {
+  const app = await workspace(t, result, [result('a'), result('b')]);
+  await app.chooseStyle();
+  const {get, window} = app;
+  let finishLoading;
+  window.Image.prototype.decode = function () {
+    return new Promise(resolve => { finishLoading = resolve; });
+  };
+  assert.equal(get('produce').disabled, false);
+  app.resultButtons().find(button => button.dataset.result === 'print-b').click();
+  assert.equal(get('produce').disabled, true);
+  get('produce').click();
+  await flush();
+  assert.equal(app.drafts.length, 0);
+
+  finishLoading();
+  await flush();
+  assert.equal(get('produce').disabled, false);
+  get('produce').click();
+  await flush();
+  assert.equal(app.drafts.length, 1);
+  const settings = await new Promise(resolve => {
+    const reader = new window.FileReader();
+    reader.onload = () => resolve(JSON.parse(reader.result));
+    reader.readAsText(app.drafts[0].get('settings'));
+  });
+  assert.equal(settings.resultId, 'print-b');
+});

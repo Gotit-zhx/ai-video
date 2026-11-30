@@ -39,8 +39,9 @@ public class ProductSkuNamingService {
                 identity -> codes.computeIfAbsent(identity, key -> resolve(organization, key)));
     }
 
-    ProductSkuNaming.PatternCode printArtworkCode(String organization, String artworkId) {
-        String key = CommerceImageArchive.sha(("print-artwork\n" + artworkId).getBytes(StandardCharsets.UTF_8));
+    ProductSkuNaming.PatternCode printCompositionCode(String organization, String artworkId, String compositionHash) {
+        String key = CommerceImageArchive.sha(("print-composition\n" + artworkId + "\n" + compositionHash)
+                .getBytes(StandardCharsets.UTF_8));
         return resolve(organization, key);
     }
 

@@ -127,8 +127,6 @@ class ProductCaptureServiceTest {
                 : List.<ProductCaptureTemplateService.Color>of();
         var variant = new ProductCaptureTemplateService.VariantView("variant", "T-shirt", "base", "/base.png",
                 "base.png", colors, "A01", sizes);
-        when(naming.printArtworkCode(user.organizationId(), "artwork"))
-                .thenReturn(new ProductSkuNaming.PatternCode("Z99", "8F3A6C2D"));
         when(captureTemplates.requirePrintBase("style", user)).thenReturn(
                 new ProductCaptureTemplateService.View("style", 3, "T-shirt", "", List.of(variant), false));
         when(archive.store(eq(user.organizationId()), any(byte[].class)))
@@ -138,6 +136,9 @@ class ProductCaptureServiceTest {
         var png = new java.io.ByteArrayOutputStream();
         javax.imageio.ImageIO.write(image, "PNG", png);
         var file = new org.springframework.mock.web.MockMultipartFile("image", "layout.png", "image/png", png.toByteArray());
+        String compositionHash = CommerceImageArchive.sha(file.getBytes());
+        when(naming.printCompositionCode(user.organizationId(), "artwork", compositionHash))
+                .thenReturn(new ProductSkuNaming.PatternCode("Z99", "8F3A6C2D"));
         var settings = new ProductPrintProductionService.Settings("artwork", "style", 3L);
         var production = new ProductPrintProductionService(service, print, captureTemplates, archive,
                 captureMapper, imageMapper, skuMapper, json, naming);
@@ -176,7 +177,27 @@ class ProductCaptureServiceTest {
         when(captureMapper.selectOne(any())).thenReturn(source, saved.getValue());
         assertEquals(draft.id(), production.prepare(source.getId(), settings, file, user).id());
         verify(captureMapper, times(1)).insert(any(ProductCapture.class));
-        verify(naming).printArtworkCode(user.organizationId(), "artwork");
+        verify(naming).printCompositionCode(user.organizationId(), "artwork", compositionHash);
+
+        image.setRGB(80, 80, 0xED0707);
+        png.reset();
+        javax.imageio.ImageIO.write(image, "PNG", png);
+        var recolored = new org.springframework.mock.web.MockMultipartFile("image", "layout.png", "image/png", png.toByteArray());
+        String recoloredHash = CommerceImageArchive.sha(recolored.getBytes());
+        when(captureMapper.selectOne(any())).thenReturn(source, (ProductCapture) null);
+        when(naming.printCompositionCode(user.organizationId(), "artwork", recoloredHash))
+                .thenReturn(new ProductSkuNaming.PatternCode("Z98", "61E2F4A0"));
+        var recoloredDraft = production.prepare(source.getId(), settings, recolored, user);
+
+        var drafts = ArgumentCaptor.forClass(ProductCapture.class);
+        verify(captureMapper, times(2)).insert(drafts.capture());
+        assertEquals(recoloredDraft.id(), drafts.getValue().getId());
+        assertEquals("61E2F4A0", ProductPrintProductionService.skuSuffix(drafts.getValue(), json));
+        var allSkus = ArgumentCaptor.forClass(ProductCaptureSku.class);
+        verify(skuMapper, times(sized ? 4 : 2)).insert(allSkus.capture());
+        assertEquals(skus.stream().map(row -> row.getSellerSku().replace("-8F3A6C2D", "-61E2F4A0")).toList(),
+                allSkus.getAllValues().stream().filter(row -> recoloredDraft.id().equals(row.getCaptureId()))
+                        .map(ProductCaptureSku::getSellerSku).toList());
     }
 
     @Test
