@@ -23,7 +23,7 @@ test('navigation groups and capture-template sections each expose a single entry
   assert.equal(groups.filter(group => group.includes('data-commerce-route="product-print-capture"')).length, 1);
   assert.equal(groups.filter(group => group.includes('data-commerce-route="product-main-image-styles"')).length, 1);
   assert.match(html, /id="capture-template-workspace"[\s\S]*?ct-variant-editor[\s\S]*?id="ct-main-style-host"[\s\S]*?id="ct-listing-host"/);
-  assert.match(html, /class="ct-editor-heading"[\s\S]*?<\/header>\s*<section class="ct-listing-section"[\s\S]*?id="ct-listing-profiles"[\s\S]*?id="ct-template-name"/);
+  assert.match(html, /class="ct-editor-heading"[\s\S]*?<\/header>\s*<section class="ct-listing-section"[\s\S]*?id="ct-listing-tab-shopee"[\s\S]*?id="ct-listing-tab-tiktok"[\s\S]*?id="ct-template-name"/);
   assert.doesNotMatch(html, /id="print-capture-listing-template"|id="capture-template-listing-config"|id="capture-main-style-tab"/);
   assert.match(html, /id="open-product-listing-templates"/);
   for (const id of ['nav-ai-video-monitor', 'nav-video-scripts', 'nav-ai-video-tasks', 'nav-general-video', 'nav-shops', 'nav-publish', 'nav-automations', 'nav-automation-admin', 'nav-models', 'nav-system', 'nav-assistant-test']) {

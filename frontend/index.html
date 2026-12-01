@@ -92,7 +92,7 @@
   <link rel="stylesheet" href="/commerce-motion.css?v=workbench-layout-20260921">
   <link rel="stylesheet" href="/product-bulk-history.css?v=20261123-print-task-list-1">
   <link rel="stylesheet" href="/product-print-capture.css?v=20261123-capture-disclosure-4">
-  <link rel="stylesheet" href="/product-capture-templates.css?v=20261130-listing-top">
+  <link rel="stylesheet" href="/product-capture-templates.css?v=20261130-listing-tabs">
   <link rel="stylesheet" href="/product-main-image-styles.css?v=20261123-print-listing-images-1">
   <link rel="stylesheet" href="/knowledge-workspace.css?v=20260923-3">
     <link rel="stylesheet" href="/finance-workspace.css?v=20261123-direct-entry-1">
@@ -1065,7 +1065,14 @@
     <h3 id="ct-listing-profile-heading">上架资料</h3>
     <button id="ct-add-listing-profile" class="ct-text-button" type="button"><span data-icon="plus"></span>添加平台站点</button>
   </div>
-  <div id="ct-listing-profiles"></div>
+  <div class="listing-template-tabs ct-listing-tabs" role="tablist" aria-label="上架平台">
+    <button id="ct-listing-tab-shopee" type="button" role="tab" data-ct-listing-platform="SHOPEE"
+      aria-selected="true" aria-controls="ct-listing-panel-shopee">Shopee · 虾皮</button>
+    <button id="ct-listing-tab-tiktok" type="button" role="tab" data-ct-listing-platform="TIKTOK_SHOP"
+      aria-selected="false" aria-controls="ct-listing-panel-tiktok" tabindex="-1">TikTok Shop</button>
+  </div>
+  <div id="ct-listing-panel-shopee" role="tabpanel" aria-labelledby="ct-listing-tab-shopee" tabindex="0"></div>
+  <div id="ct-listing-panel-tiktok" role="tabpanel" aria-labelledby="ct-listing-tab-tiktok" tabindex="0" hidden></div>
 </section>
 <div class="ct-template-info"><label>模板名称<input id="ct-template-name" maxlength="50" placeholder="例如：基础圆领 T 恤"></label><label>模板说明 <span class="ct-optional">选填</span><input id="ct-template-description" maxlength="160" placeholder="适用商品或用途"></label></div>
 <div class="ct-section-heading"><h3>商品款式</h3></div>
@@ -2237,7 +2244,7 @@
   <script src="/video-direct-downloads.js?v=20261102-direct-download-1" defer></script>
   <script src="/app.js?v=20261130-print-inputs" defer></script>
   <script src="/product-print-capture.js?v=20261130-print-inputs" defer></script>
-  <script src="/product-capture-templates.js?v=20261130-listing-top" defer></script>
+  <script src="/product-capture-templates.js?v=20261130-listing-tabs" defer></script>
   <script src="/product-main-image-styles.js?v=20261123-capture-1" defer></script>
   <script src="/hr-desktop-bridge.js?v=20261019-94383ea9f5cb" defer></script>
   <script src="/hr-onboarding.js?v=20261021-incremental-1" defer></script>

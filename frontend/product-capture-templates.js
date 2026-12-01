@@ -13,7 +13,11 @@
     TW:'中国台湾', US:'美国', GB:'英国', JP:'日本', BR:'巴西', MX:'墨西哥', DE:'德国', FR:'法国', IT:'意大利', ES:'西班牙'};
   const currencies = {PH:'PHP', MY:'MYR', TH:'THB', VN:'VND', SG:'SGD', ID:'IDR', TW:'TWD',
     US:'USD', GB:'GBP', JP:'JPY', BR:'BRL', MX:'MXN', DE:'EUR', FR:'EUR', IT:'EUR', ES:'EUR'};
-  const platforms = {SHOPEE:'Shopee', TIKTOK_SHOP:'TikTok Shop'};
+  const listingTabs = [...all('[data-ct-listing-platform]')];
+  const listingPanels = new Map(listingTabs.map(tab => [
+    tab.dataset.ctListingPlatform, root.querySelector('#' + tab.getAttribute('aria-controls'))
+  ]));
+  let listingPlatform = 'SHOPEE';
   const variant = (name='',image='',filename='',sample=false) => ({id:uid(),name,image,filename,sample,styleCode:'',colors:[color('','')],sizes:[],listingProfiles:[]});
   const newTemplate = () => ({id:uid(),name:'',description:'',variants:[variant()]});
   let templates = [newTemplate()];
@@ -48,7 +52,9 @@
   let canEdit=false, ready=false, busy=false, loaded=0, total=0;
   function lockControls(){
     all('.ct-editor input, .ct-editor select, .ct-editor button').forEach(node => {
-      if (!node.closest('.ct-settings-section')) node.disabled = busy || !canEdit || node.dataset.loading === 'true';
+      if (!node.closest('.ct-settings-section') && !node.matches('[data-ct-listing-platform]')) {
+        node.disabled = busy || !canEdit || node.dataset.loading === 'true';
+      }
     });
     $('save').disabled = busy || !canEdit || Boolean(edits.get(selected)?.pending);
     all('.ct-template-item').forEach(node=>node.disabled=busy||!ready);
@@ -232,18 +238,37 @@
     return select;
   }
 
+  function selectListingPlatform(platform) {
+    listingPlatform = platform;
+    for (const tab of listingTabs) {
+      const target = tab.dataset.ctListingPlatform;
+      const selected = target === platform;
+      tab.setAttribute('aria-selected', String(selected));
+      tab.tabIndex = selected ? 0 : -1;
+      listingPanels.get(target).hidden = !selected;
+    }
+  }
+
+  listingTabs.forEach((tab, index) => {
+    tab.onclick = () => selectListingPlatform(tab.dataset.ctListingPlatform);
+    tab.onkeydown = event => {
+      const last = listingTabs.length - 1;
+      const destinations = {ArrowLeft: (index + last) % listingTabs.length, ArrowRight: (index + 1) % listingTabs.length, Home: 0, End: last};
+      const next = listingTabs[destinations[event.key]];
+      if (!next) return;
+      event.preventDefault();
+      next.click();
+      next.focus();
+    };
+  });
+
   function drawListingProfiles() {
-    const container = $('listing-profiles');
     const profiles = active().listingProfiles ||= [];
-    container.replaceChildren();
-    if (!profiles.length) container.append(el('p', 'empty-list', '暂无上架资料'));
-    profiles.forEach((profile, index) => {
+    for (const container of listingPanels.values()) container.replaceChildren();
+    const rows = profiles.map((profile, index) => {
       const panel = el('div', 'listing-profile');
-      const heading = el('h4', 'listing-profile-title');
-      const updateHeading = () => { heading.textContent = platforms[profile.platform] + ' · ' + markets[profile.region]; };
-      updateHeading();
+      const heading = el('h4', 'listing-profile-title', markets[profile.region]);
       const grid = el('div', 'listing-grid');
-      const platform = profileSelect(platforms, profile.platform);
       const region = profileSelect(markets, profile.region);
       const priceLabel = profileField('售价 · ' + currencies[profile.region],
         inputFor(profile, 'price', {type:'number', min:'0.01', step:'0.01', inputMode:'decimal'}));
@@ -257,16 +282,14 @@
       notice.setAttribute('role', 'status');
       notice.hidden = true;
       function setNotice(text) { notice.textContent = text; notice.hidden = !text; }
-      function targetChanged() {
-        profile.platform = platform.value;
+      region.onchange = () => {
         profile.region = region.value;
-        updateHeading();
+        heading.textContent = markets[profile.region];
         priceLabel.firstChild.textContent = '售价 · ' + currencies[profile.region];
         categories.hidden = true;
         setNotice('请核对该站点的售价、类目、品牌和属性。');
         changed();
-      }
-      platform.onchange = region.onchange = targetChanged;
+      };
       categories.onchange = () => {
         if (categories.value) { category.value = profile.categoryId = categories.value; changed(); }
       };
@@ -296,10 +319,9 @@
         finally { delete loadCategories.dataset.loading; lockControls(); }
       };
       const title = profileField('商品标题', inputFor(profile, 'title', {maxLength:255}));
-      title.classList.add('ct-listing-wide');
       const categoryRow = el('div', 'listing-category');
       categoryRow.append(profileField('官方类目编号', category), loadCategories, categories, notice);
-      grid.append(profileField('平台', platform), profileField('站点', region), title, priceLabel,
+      grid.append(profileField('站点', region), title, priceLabel,
         profileField('每个 SKU 的库存', inputFor(profile, 'stock', {type:'number', min:'0', max:'99999', step:'1'})),
         categoryRow, profileField('品牌编号（留空为无品牌）', inputFor(profile, 'brandId', {maxLength:19, inputMode:'numeric'})),
         profileField('品牌名称', inputFor(profile, 'brandName', {maxLength:128})));
@@ -335,8 +357,7 @@
         const list = profile.attributes ||= [];
         if (list.length >= 40) { toast('最多配置 40 个类目属性'); return; }
         list.push({id:'', values:[]});
-        drawListingProfiles();
-        $('listing-profiles').children[index].querySelector('.ct-listing-attribute:last-child input').focus();
+        drawListingProfiles()[index].querySelector('.ct-listing-attribute:last-child input').focus();
       };
       const removeProfile = el('button', 'text-button', '删除此站点');
       removeProfile.type = 'button';
@@ -347,21 +368,25 @@
         $('add-listing-profile').focus();
       };
       panel.append(heading, grid, attributes, removeProfile);
-      container.append(panel);
+      listingPanels.get(profile.platform)?.append(panel);
+      return panel;
     });
+    for (const container of listingPanels.values()) {
+      if (!container.children.length) container.append(el('p', 'empty-list', '暂无上架资料'));
+    }
     lockControls();
+    return rows;
   }
 
   $('add-listing-profile').onclick = () => {
     if (!canEdit || busy) return;
     const profiles = active().listingProfiles ||= [];
-    const available = Object.keys(platforms).flatMap(platform => Object.keys(markets).map(region => ({platform, region})))
-      .find(target => !profiles.some(profile => profile.platform === target.platform && profile.region === target.region));
-    if (!available) { toast('已添加全部平台站点'); return; }
-    profiles.push({...available, title:'', price:null, stock:null, categoryId:'', brandId:'', brandName:'', attributes:[]});
+    const region = Object.keys(markets)
+      .find(region => !profiles.some(profile => profile.platform === listingPlatform && profile.region === region));
+    if (!region) { toast('该平台已添加全部站点'); return; }
+    profiles.push({platform:listingPlatform, region, title:'', price:null, stock:null, categoryId:'', brandId:'', brandName:'', attributes:[]});
     changed();
-    drawListingProfiles();
-    $('listing-profiles').lastElementChild.querySelector('select').focus();
+    drawListingProfiles().at(-1).querySelector('select').focus();
   };
 
   $('add-color').onclick=()=>{if(!canEdit||busy)return;if(active().colors.length>=30){toast('每个款式最多 30 个颜色');return;}active().colors.push(color('',''));changed();drawColors();$('colors').lastElementChild.querySelectorAll('input')[1].focus();};
@@ -459,6 +484,7 @@
     organization=null;entering=false;edits.forEach(state=>clearTimeout(state.timer));edits.clear();busy=false;ready=false;canEdit=false;loaded=0;total=0;
     clearTimeout(toastTimer);$('toast').hidden=true;$('image-input').value='';$('search').value='';
     window.ProductListingTemplates?.unmountInline();templates=[newTemplate()];selected=templates[0].id;
+    selectListingPlatform('SHOPEE');
     $('load-more-templates').hidden=true;drawEditor();drawList();lockControls();$('save-state').textContent='';
   }
   async function enter(){
