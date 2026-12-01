@@ -61,7 +61,7 @@ test('a late old-organization response cannot populate another organization',asy
   assert.equal(f.api.get('SHOPEE').name,'Another');
 });
 
-test('the selected style explains description priority even when parcel settings are off', async () => {
+test('a style saves the active marketplace description with template settings enabled', async () => {
   const {JSDOM} = require('../../scripts/ci/qa/node_modules/jsdom');
   const dom = new JSDOM(fs.readFileSync(require.resolve('../index.html'), 'utf8'), {runScripts:'outside-only'});
   const {window} = dom;
@@ -69,26 +69,53 @@ test('the selected style explains description priority even when parcel settings
     window.eval(fs.readFileSync(require.resolve('../product-listing-templates.js'),'utf8'));
     const byId = id => window.document.getElementById(id);
     const style = {
-      name:'Company template',version:5,description:'Saved product description',enabled:false,
+      name:'Company template',version:5,enabled:false,
       weightGrams:250,packageLengthCm:30,packageWidthCm:25,packageHeightCm:2
     };
+    const writes = [];
+    const platforms = ['SHOPEE', 'TIKTOK_SHOP'];
+    let load;
+    const response = new Promise(resolve => { load = resolve; });
     window.ProductListingTemplates.init({
-      getUser:() => ({organizationId:'org'}), canEdit:() => true,
-      getCapture:() => null,
-      api: async url => url.includes('/shops') ? {data:[]} : {
-        data:[{...style,platform:'SHOPEE'}, {...style,platform:'TIKTOK_SHOP'}]
+      getUser:() => ({organizationId:'org'}), canEdit:() => true, getCapture:() => null,
+      api: async (url, options) => {
+        if (url.includes('/shops')) return {data:[]};
+        if (options.method !== 'PUT') return response;
+        const body = JSON.parse(options.body);
+        writes.push({url,body});
+        return {data:{...style,...body,platform:'TIKTOK_SHOP',version:6}};
       }
     });
-    const scope = {id:'style-a',exists:() => true};
-    window.ProductListingTemplates.mountInline(byId('ct-listing-host'),scope);
+    let activePlatform = 'SHOPEE';
+    const scope = {id:'style-a',exists:() => true,ensureSaved:async () => {},
+      getPlatform:() => activePlatform,onPlatformChange:target => { activePlatform=target; }};
+    const settings = window.ProductListingTemplates;
+    settings.mountInline(byId('ct-listing-host'),scope);
+    activePlatform = 'TIKTOK_SHOP';
+    assert.equal(settings.selectInlinePlatform(activePlatform),true);
+    load({data:platforms.map(platform=>({...style,platform,description:platform+' description'}))});
     await new Promise(setImmediate);
-    window.document.querySelector('[data-listing-platform="TIKTOK_SHOP"]').click();
-    await new Promise(setImmediate);
-    assert.equal(byId('listing-template-toggle-label').textContent,'应用模板包裹规格');
-    assert.equal(byId('listing-template-enabled').checked,false);
-    assert.equal(byId('listing-template-description').value,style.description);
+    const description = byId('listing-template-description');
+    assert.equal(description.value,'TIKTOK_SHOP description');
+    assert.equal(byId('listing-template-enabled').closest('label').hidden,true);
+    assert.equal(byId('listing-template-enabled').checked,true);
     assert.equal(byId('listing-template-description-priority').hidden,false);
-    assert.match(byId('listing-template-description-priority').textContent,/优先使用/);
+    description.value='TikTok edited';
+    window.document.querySelector('[data-listing-platform="SHOPEE"]').click();
+    assert.equal(activePlatform,'SHOPEE');
+    assert.equal(description.value,'SHOPEE description');
+    description.value='Shopee draft';
+    window.document.querySelector('[data-listing-platform="TIKTOK_SHOP"]').click();
+    assert.equal(activePlatform,'TIKTOK_SHOP');
+    assert.equal(description.value,'TikTok edited');
+    byId('product-listing-template-form').dispatchEvent(new window.Event('submit',{bubbles:true,cancelable:true}));
+    await new Promise(setImmediate);
+    assert.equal(writes.length,1);
+    assert.equal(writes[0].url,'/api/v1/product-listing-templates/TIKTOK_SHOP?captureTemplateId=style-a');
+    assert.equal(writes[0].body.description,'TikTok edited');
+    assert.equal(writes[0].body.enabled,true);
+    settings.selectInlinePlatform('SHOPEE');
+    assert.equal(description.value,'Shopee draft');
   } finally {
     window.close();
   }

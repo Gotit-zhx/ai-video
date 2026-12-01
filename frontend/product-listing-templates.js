@@ -62,6 +62,7 @@
   }
   function setBusy(value) {
     busy = value;
+    inlineScope?.lockPlatformTabs?.(value && dialogTemplates.length > 0);
     byId('product-listing-template-form').querySelectorAll('input,textarea,select,button').forEach(control => {
       if (!['close-product-listing-templates','cancel-product-listing-templates'].includes(control.id))
         control.disabled = value || control.dataset.logisticsEnabled === 'false'
@@ -253,7 +254,7 @@
     byId('listing-template-chart-status').textContent = '';
     renderChart();
     byId('listing-template-name').value = template.name;
-    byId('listing-template-enabled').checked = template.enabled;
+    byId('listing-template-enabled').checked = Boolean(dialogCaptureTemplateId) || template.enabled;
     byId('listing-template-description').value = template.description;
     byId('listing-template-weight').value = Number(template.weightGrams)/1000;
     for (const [id,key] of [['length','packageLengthCm'],['width','packageWidthCm'],['height','packageHeightCm']])
@@ -275,6 +276,7 @@
   function unmountInline() {
     if (!inlineScope) return;
     byId('product-listing-template-dialog').append(byId('product-listing-template-form'));
+    inlineScope.lockPlatformTabs?.(false);
     inlineScope = null;
     resetDialog();
   }
@@ -304,7 +306,7 @@
     dialogCaptureTemplateId = captureTemplateId;
     dialogOrganization = context.getUser()?.organizationId;
     byId('listing-template-title').textContent = title;
-    platform = 'SHOPEE';
+    platform = inlineScope?.getPlatform?.() || 'SHOPEE';
     const form = byId('product-listing-template-form');
     form.reset();
     byId('listing-template-enabled').closest('label').hidden = Boolean(captureTemplateId);
@@ -323,7 +325,8 @@
       if (!Array.isArray(loaded) || loaded.length !== 2) throw Error('模板读取不完整，请重试');
       dialogTemplates = unsaved ? loaded.map(item => ({...item, version: 0})) : loaded;
       render();
-      if (!inlineScope) void loadWarehouseShops();
+      if (inlineScope) loadInlineWarehouseIfNeeded();
+      else void loadWarehouseShops();
     } catch (error) {
       if (dialogActive(request)) {
         byId('listing-template-error').textContent = error.message;
@@ -383,6 +386,31 @@
       : '沿用原商品详情与包裹设置';
     byId('product-template-preview-description').textContent = template?.enabled ? template.description : (capture.normalizedData?.originalDescription ?? capture.description ?? '');
   }
+  function loadInlineWarehouseIfNeeded() {
+    if (inlineScope && platform === 'TIKTOK_SHOP' && !warehouseShopsLoaded) {
+      warehouseShopsLoaded = true;
+      void loadWarehouseShops();
+    }
+  }
+  function switchPlatform(target) {
+    if (platform === target) return true;
+    if (!dialogTemplates.length) {
+      platform = target;
+      return true;
+    }
+    if (busy) return false;
+    if (shipping && platform === 'SHOPEE' && !shippingLoading) {
+      const draft = shippingDraft(); shipping.mode = draft.mode;
+      shipping.channels = shipping.channels.map(channel=>({...channel,selected:draft.channelIds.includes(channel.id)}));
+    }
+    draftValues.set(platform,readDraft()); platform = target; render(); renderShipping();
+    renderWarehouse();
+    loadInlineWarehouseIfNeeded();
+    return true;
+  }
+  function selectInlinePlatform(target) {
+    return !inlineScope || switchPlatform(target);
+  }
   function init(config) {
     context = config;
     const dialog = byId('product-listing-template-dialog');
@@ -429,21 +457,12 @@
       renderShipping();
     });
     document.querySelectorAll('[data-listing-platform]').forEach(button => button.addEventListener('click', () => {
-      if (busy || button.dataset.listingPlatform === platform) return;
-      if (shipping && platform === 'SHOPEE' && !shippingLoading) {
-        const draft = shippingDraft(); shipping.mode = draft.mode;
-        shipping.channels = shipping.channels.map(channel=>({...channel,selected:draft.channelIds.includes(channel.id)}));
-      }
-      draftValues.set(platform,readDraft()); platform = button.dataset.listingPlatform; render(); renderShipping();
-      renderWarehouse();
-      if (inlineScope && platform === 'TIKTOK_SHOP' && !warehouseShopsLoaded) {
-        warehouseShopsLoaded = true;
-        void loadWarehouseShops();
-      }
+      const target = button.dataset.listingPlatform;
+      if (switchPlatform(target)) inlineScope?.onPlatformChange?.(target);
     }));
     byId('product-template-preview-platform').addEventListener('change', () => preview(context.getCapture()));
   }
-  const api = {init,ensure,get,fields,preview,logisticInfo,open,mountInline,unmountInline};
+  const api = {init,ensure,get,fields,preview,logisticInfo,open,mountInline,unmountInline,selectInlinePlatform};
   if (typeof module !== 'undefined') module.exports = {fields,normalize,logisticInfo};
   else root.ProductListingTemplates = api;
 })(typeof window === 'undefined' ? globalThis : window);

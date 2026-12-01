@@ -66,7 +66,12 @@
 
   function mountSettings() {
     const template = current();
-    const scope = {id: template.id, exists: () => Boolean(template.version), ensureSaved: () => saveTemplate(template)};
+    const scope = {
+      id: template.id, exists: () => Boolean(template.version), ensureSaved: () => saveTemplate(template),
+      getPlatform: () => listingTabs.find(tab => tab.getAttribute('aria-selected') === 'true').dataset.ctListingPlatform,
+      onPlatformChange: selectListingPlatform,
+      lockPlatformTabs: locked => { for (const tab of listingTabs) tab.disabled = locked; }
+    };
     window.ProductMainImageStyles?.setCaptureTemplate(scope.id, scope);
     window.ProductListingTemplates?.mountInline($('listing-host'), scope);
   }
@@ -249,7 +254,10 @@
   }
 
   listingTabs.forEach((tab, index) => {
-    tab.onclick = () => selectListingPlatform(tab.dataset.ctListingPlatform);
+    tab.onclick = () => {
+      const target = tab.dataset.ctListingPlatform;
+      if (window.ProductListingTemplates?.selectInlinePlatform?.(target) !== false) selectListingPlatform(target);
+    };
     tab.onkeydown = event => {
       const last = listingTabs.length - 1;
       const destinations = {ArrowLeft: (index + last) % listingTabs.length, ArrowRight: (index + 1) % listingTabs.length, Home: 0, End: last};
