@@ -7,6 +7,7 @@
   const endpoint = '/api/v1/product-print-capture';
   const canvas = get('canvas');
   const printBox = get('print-box');
+  const uploadDialog = get('upload-dialog');
   let drag = null;
   let preparation = null;
   const positionDefaults = {size: 26, x: 50, y: 43};
@@ -52,7 +53,8 @@
       input.closest('label').toggleAttribute('data-extracted', Boolean(saved));
     });
     get('recent').querySelectorAll('button').forEach(button => { button.disabled = busy; });
-    get('upload-files').disabled = busy || Boolean(preparation);
+    get('upload').disabled = get('upload-files').disabled = busy || Boolean(preparation);
+    get('upload-close').disabled = busy;
     get('produce').disabled = busy || Boolean(preparation) || templatesLoading
       || canvas.hidden || canvas.dataset.preview !== 'composition';
     get('refresh-results').disabled = busy || !capture;
@@ -795,10 +797,34 @@
   }
   get('search').addEventListener('input', renderRecent);
   get('refresh-recent').addEventListener('click', loadRecent);
-  get('upload-files').addEventListener('change', async event => {
+  get('upload').addEventListener('click', () => {
+    if (busy || preparation || uploadDialog.open) return;
+    status('upload-status');
+    uploadDialog.showModal();
+  });
+  get('upload-close').addEventListener('click', () => uploadDialog.close());
+  uploadDialog.addEventListener('cancel', event => { if (busy) event.preventDefault(); });
+  get('upload-files').addEventListener('change', event => {
     const files = Array.from(event.target.files);
     event.target.value = '';
-    if (!files.length || busy || preparation) return;
+    void uploadFiles(files);
+  });
+  uploadDialog.addEventListener('dragover', event => {
+    if (event.dataTransfer.types.includes('Files')) event.preventDefault();
+  });
+  uploadDialog.addEventListener('drop', event => {
+    event.preventDefault();
+    void uploadFiles(Array.from(event.dataTransfer.files));
+  });
+  uploadDialog.addEventListener('paste', event => {
+    const files = Array.from(event.clipboardData.files).filter(file => file.type.startsWith('image/'));
+    if (!files.length) return;
+    event.preventDefault();
+    void uploadFiles(files);
+  });
+
+  async function uploadFiles(files) {
+    if (!uploadDialog.open || !files.length || busy || preparation) return;
     if (files.length > 10 || files.some(file => !['image/png', 'image/jpeg', 'image/webp'].includes(file.type)
         || file.size > 8 * 1024 * 1024)) {
       status('upload-status', '一次最多上传 10 张，每张最大 8 MB，支持 PNG、JPG 和 WebP。', true);
@@ -817,6 +843,7 @@
       if (location.hash.split('?')[0] !== '#' + route) return;
       const id = uploaded.captureId;
       if (!/^[a-f0-9-]{36}$/i.test(id)) throw new Error('没有收到上传记录，请重试。');
+      uploadDialog.close();
       handoffId = id;
       history.replaceState(history.state, '', `#${route}?capture=${encodeURIComponent(id)}`);
       setCaptureExpanded(true);
@@ -836,7 +863,7 @@
         renderResults(); updateActions();
       }
     }
-  });
+  }
   get('monitor-toggle').addEventListener('click', () => {
     const monitor = get('monitor');
     monitor.hidden = !monitor.hidden;
@@ -957,6 +984,7 @@
     get('search').value = '';
     status('recent-status');
     busy = false;
+    if (uploadDialog.open) uploadDialog.close();
     status('upload-status');
     status('source-status');
     clearSource();

@@ -91,7 +91,7 @@
   <link rel="stylesheet" href="/commerce-artwork-library.css?v=artwork-library-20260916-1">
   <link rel="stylesheet" href="/commerce-motion.css?v=workbench-layout-20260921">
   <link rel="stylesheet" href="/product-bulk-history.css?v=20261123-print-task-list-1">
-  <link rel="stylesheet" href="/product-print-capture.css?v=20261201-native-upload">
+  <link rel="stylesheet" href="/product-print-capture.css?v=20261201-upload-dialog">
   <link rel="stylesheet" href="/product-capture-templates.css?v=20261130-listing-tabs">
   <link rel="stylesheet" href="/product-main-image-styles.css?v=20261123-print-listing-images-1">
   <link rel="stylesheet" href="/knowledge-workspace.css?v=20260923-3">
@@ -970,14 +970,10 @@
                 <header class="pc-preview-heading">
                   <h2 id="pc-library-heading"><button id="pc-recent-toggle" type="button" aria-expanded="true" aria-controls="pc-capture-panel">图片记录</button></h2>
                   <div class="pc-tools">
-                    <label class="quiet-button pc-upload-picker">
-                      上传图片
-                      <input id="pc-upload-files" type="file" accept="image/png,image/jpeg,image/webp" multiple>
-                    </label>
+                    <button id="pc-upload" class="quiet-button" type="button" aria-haspopup="dialog" aria-controls="pc-upload-dialog">上传图片</button>
                     <button id="pc-refresh-recent" class="quiet-button" type="button">刷新</button>
                   </div>
                 </header>
-                <p id="pc-upload-status" class="pc-status" role="status" hidden></p>
                 <button id="pc-current-capture" class="quiet-button pc-recent-row" type="button" aria-current="true" aria-expanded="true" aria-controls="pc-capture-panel" title="收起商品详情" hidden>
                   <span id="pc-current-capture-title"></span>
                   <small id="pc-current-capture-platform" hidden></small>
@@ -1051,6 +1047,19 @@
               </div>
             </section>
           </div>
+          <dialog id="pc-upload-dialog" class="pc-upload-dialog" aria-labelledby="pc-upload-title">
+            <header class="pc-preview-heading">
+              <h2 id="pc-upload-title">上传图片</h2>
+              <button id="pc-upload-close" class="dialog-close" type="button" aria-label="关闭上传窗口">×</button>
+            </header>
+            <div class="pc-upload-area">
+              <input id="pc-upload-files" type="file" accept="image/png,image/jpeg,image/webp" multiple
+                aria-label="选择图片" aria-describedby="pc-upload-formats" autofocus>
+              <p>也可以拖入图片，或粘贴剪贴板里的图片。</p>
+              <p id="pc-upload-formats">支持 PNG、JPG 和 WebP，最多 10 张，每张最大 8 MB。</p>
+            </div>
+            <p id="pc-upload-status" class="pc-status" role="status" hidden></p>
+          </dialog>
           <p id="pc-no-access" hidden>当前账号没有商品编辑权限。</p>
         </section>
 
@@ -2244,7 +2253,7 @@
   <script src="/incremental-charts.js?v=20261021-1" defer></script>
   <script src="/video-direct-downloads.js?v=20261102-direct-download-1" defer></script>
   <script src="/app.js?v=20261130-print-inputs" defer></script>
-  <script src="/product-print-capture.js?v=20261201-native-upload" defer></script>
+  <script src="/product-print-capture.js?v=20261201-upload-dialog" defer></script>
   <script src="/product-capture-templates.js?v=20261130-platform-sync" defer></script>
   <script src="/product-main-image-styles.js?v=20261123-capture-1" defer></script>
   <script src="/hr-desktop-bridge.js?v=20261019-94383ea9f5cb" defer></script>

@@ -108,7 +108,7 @@ test('commerce routes show the correct content and preserve plugin capture hando
 
 test('v2 capture omits the URL form and loads selected plugin records by ID', () => {
   const workspace = html.slice(html.indexOf('id="print-capture-workspace"'), html.indexOf('id="capture-templates-page"'));
-  assert.doesNotMatch(workspace, /pc-lookup|type="url"|粘贴/);
+  assert.doesNotMatch(workspace, /pc-lookup|type="url"|粘贴(?:商品)?链接/);
   assert.match(workspace, /下载 v2.0 插件/);
   assert.doesNotMatch(readFrontend('product-print-capture.js'), /['"`]\/lookup|get\('url'\)/);
 });

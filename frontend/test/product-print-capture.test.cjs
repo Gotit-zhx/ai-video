@@ -396,13 +396,16 @@ test('image upload reopens the same extraction workspace and waits for paid conf
   get('recent-toggle').click();
   assert.equal(get('capture-panel').hidden, true);
   assert.equal(get('capture-panel').contains(input), false);
-  assert.equal(input.hidden, false);
-  assert.equal(input.labels[0].textContent.trim(), '上传图片');
+  assert.equal(get('upload-dialog').open, false);
+  get('upload').click();
+  assert.equal(get('upload-dialog').open, true);
+  assert.ok(get('upload-dialog').contains(input));
   assert.equal(input.disabled, false);
   Object.defineProperty(input, 'files', {value:[new window.File(['image'], 'print.png', {type:'image/png'})]});
   input.dispatchEvent(new window.Event('change'));
   await flush();
   assert.equal(app.uploads.length, 1);
+  assert.equal(get('upload-dialog').open, false);
   assert.equal(app.uploads[0].getAll('files')[0].name, 'print.png');
   assert.equal(app.sourceImages().filter(input => input.checked).length, 3);
   assert.equal(app.get('extract').disabled, true);
@@ -423,6 +426,7 @@ test('uploading files reserves the workspace until the new capture is loaded', a
     ? new Promise(resolve => { finishUpload = () => resolve({success: true, data: {captureId: otherCaptureId}}); })
     : originalApi(path, options);
   const input = get('upload-files');
+  get('upload').click();
   Object.defineProperty(input, 'files', {value: [new window.File(['image'], 'new.png', {type: 'image/png'})]});
   input.dispatchEvent(new window.Event('change'));
   assert.equal(get('extract').disabled, true);
@@ -438,6 +442,32 @@ test('uploading files reserves the workspace until the new capture is loaded', a
   assert.equal(app.submissions.length, 0);
   assert.equal(app.drafts.length, 0);
   assert.ok(window.location.hash.endsWith(otherCaptureId));
+});
+
+test('upload dialog accepts a dropped or pasted image and keeps validation errors visible', async t => {
+  const app = await workspace(t, result);
+  const {get, window} = app;
+  const dialog = get('upload-dialog');
+  const file = (name, type) => new window.File(['fixture'], name, {type});
+  const send = (type, property, files) => {
+    const event = new window.Event(type, {cancelable: true});
+    Object.defineProperty(event, property, {value: {files}});
+    dialog.dispatchEvent(event);
+    assert.equal(event.defaultPrevented, true);
+  };
+  get('upload').click();
+  send('drop', 'dataTransfer', [file('invalid.txt', 'text/plain')]);
+  assert.match(get('upload-status').textContent, /支持 PNG/);
+  assert.equal(dialog.open, true);
+  assert.equal(app.uploads.length, 0);
+  send('drop', 'dataTransfer', [file('dropped.png', 'image/png')]);
+  await flush();
+  assert.equal(dialog.open, false);
+  get('upload').click();
+  send('paste', 'clipboardData', [file('pasted.png', 'image/png')]);
+  await flush();
+  assert.equal(dialog.open, false);
+  assert.deepEqual(app.uploads.map(upload => upload.get('files').name), ['dropped.png', 'pasted.png']);
 });
 
 test('returning after replacing the template base image recomposes before allowing a new draft', async t => {

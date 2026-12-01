@@ -26,27 +26,25 @@
 .pc-workspace select { min-width: 0; width: 100%; font: inherit; }
 .pc-preview-heading button { flex-shrink: 0; white-space: nowrap; }
 .pc-workspace button:disabled { opacity: .55; cursor: default; }
-.pc-workspace .pc-upload-picker {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
+.pc-workspace .pc-upload-dialog {
   box-sizing: border-box;
-  overflow: hidden;
-  white-space: nowrap;
+  width: min(460px, calc(100vw - 32px));
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--ink);
 }
-.pc-upload-picker input {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  padding: 0;
-  margin: 0;
-  opacity: 0;
-  cursor: pointer;
+.pc-upload-area {
+  display: grid;
+  gap: 8px;
+  padding: 16px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 8px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
 }
-.pc-upload-picker:has(input:focus-visible) { outline: 2px solid var(--ink); outline-offset: 2px; }
-.pc-upload-picker:has(input:disabled) { opacity: .55; }
-.pc-upload-picker input:disabled { cursor: default; }
+.pc-upload-area input { width: 100%; min-width: 0; color: var(--ink); }
 .pc-workspace .pc-status { margin-top: 10px; color: var(--muted); line-height: 1.6; }
 .pc-workspace .pc-status[data-error] { color: var(--danger, var(--ink)); }
 .pc-workspace .pc-title { margin: 14px 0 10px; font-weight: 600; overflow-wrap: anywhere; }
