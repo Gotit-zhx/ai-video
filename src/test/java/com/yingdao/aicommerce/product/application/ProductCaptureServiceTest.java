@@ -241,8 +241,9 @@ class ProductCaptureServiceTest {
                 new CommerceSampleService.CaptureResult("photo", "artwork", "READY", "/artwork.png", "", false)));
         var colors = List.of(new ProductCaptureTemplateService.Color("white", "White", "#FFFFFF", "WH"),
                 new ProductCaptureTemplateService.Color("black", "Black", "#111111", "BK"));
-        var sizes = List.of(new ProductCaptureTemplateService.Size(java.util.UUID.randomUUID().toString(),
-                "XL", "XL", null, null, null, null));
+        var sizes = List.of("S", "M", "L").stream()
+                .map(size -> new ProductCaptureTemplateService.Size(java.util.UUID.randomUUID().toString(),
+                        size, size, null, null, null, null)).toList();
         var profile = new ProductPrintListingProfile("SHOPEE", "PH", "Template title", BigDecimal.valueOf(299),
                 0, "82", "", "", List.of());
         var variant = new ProductCaptureTemplateService.VariantView("variant", "Shirt", "base", "/base.png",
@@ -266,17 +267,22 @@ class ProductCaptureServiceTest {
         var skus = ArgumentCaptor.forClass(ProductCaptureSku.class);
         var gallery = ArgumentCaptor.forClass(ProductCaptureImage.class);
         verify(captureMapper).insert(saved.capture());
-        verify(skuMapper, times(2)).insert(skus.capture());
+        verify(skuMapper, times(6)).insert(skus.capture());
         verify(imageMapper).insert(gallery.capture());
-        assertEquals(2, draft.skuCount());
+        assertEquals(6, draft.skuCount());
         assertEquals("Template title", draft.title());
         assertEquals("Saved template details", saved.getValue().getDescription());
         assertEquals("PHP", saved.getValue().getCurrency());
         assertFalse(saved.getValue().getNormalizedData().contains("Original"));
-        assertEquals(List.of("A01-WH-XL-8F3A6C2D", "A01-BK-XL-8F3A6C2D"),
+        assertEquals(List.of("A01-WH-S-8F3A6C2D", "A01-WH-M-8F3A6C2D", "A01-WH-L-8F3A6C2D",
+                        "A01-BK-S-8F3A6C2D", "A01-BK-M-8F3A6C2D", "A01-BK-L-8F3A6C2D"),
                 skus.getAllValues().stream().map(ProductCaptureSku::getSellerSku).toList());
-        assertEquals(List.of(0, 0), skus.getAllValues().stream().map(ProductCaptureSku::getStock).toList());
+        assertTrue(skus.getAllValues().stream().allMatch(sku -> draft.id().equals(sku.getCaptureId()) && sku.getStock() == 0));
         assertEquals(List.of(), service.approvalMissingFields(saved.getValue(), skus.getAllValues(), List.of(gallery.getValue())));
+        var detail = new ProductCaptureService.CaptureDetail(saved.getValue(), skus.getAllValues(),
+                List.of(gallery.getValue()), List.of(), Map.of(), Map.of());
+        var plan = ProductPrintImagePlan.create(detail, Map.of(), variant, "", json);
+        assertEquals(List.of(0, 3, 3), plan.slots().stream().map(slot -> slot.variants().size()).toList());
     }
 
     @Test

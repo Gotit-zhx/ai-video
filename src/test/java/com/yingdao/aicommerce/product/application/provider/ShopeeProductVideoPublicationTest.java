@@ -124,6 +124,54 @@ class ShopeeProductVideoPublicationTest {
         assertThat(models).extracting(m->m.get("model_sku")).containsExactly("BK-A01-M-1234ABCD","WH-A01-M-1234ABCD");
         assertThat(source).extracting(ProductCaptureSku::getSellerSku).containsExactly("old-black","old-white");
     }
+
+    @Test void oneV2ItemGetsSixModelsBeforeActivation() {
+        var matrix = PrintSkuMatrix.create(capture);
+        var assets = matrix.imageAssets(capture);
+        org.springframework.test.util.ReflectionTestUtils.setField(provider, "mainImageAssets", assets);
+        when(skus.selectList(any())).thenReturn(matrix.skus());
+        when(videos.upload(capture, connection)).thenReturn(ShopeeProductVideoUploader.UploadedVideo.none());
+        doReturn(Map.of("https://processed.invalid/main.png", "main-image", "https://processed.invalid/Red.png", "red-image",
+                "https://processed.invalid/Black.png", "black-image")).when(provider).uploadImages(eq(connection), anyList());
+        when(client.shopPost(eq("/api/v2/product/init_tier_variation"), eq(connection), anyMap()))
+                .thenReturn(Map.of("response", Map.of()));
+        var codes = matrix.sellerSkus();
+        var remote = java.util.stream.IntStream.range(0, codes.size()).mapToObj(index -> Map.of(
+                "model_id", 100L + index, "tier_index", List.of(index / 3, index % 3), "model_sku", codes.get(index))).toList();
+        when(client.shopGet("/api/v2/product/get_model_list", connection, Map.of("item_id", 123456L)))
+                .thenReturn(Map.of("response", Map.of("model", remote)));
+        when(client.shopPost(eq("/api/v2/product/unlist_item"), eq(connection), anyMap())).thenReturn(
+                Map.of("response", Map.of("success_list", List.of(Map.of("item_id", 123456L, "unlist", false)))));
+        when(client.shopGet("/api/v2/product/get_item_base_info", connection, Map.of("item_id_list", 123456L)))
+                .thenReturn(Map.of("response", Map.of("item_list", List.of(Map.of("item_id", 123456L, "item_status", "UNLIST")))),
+                        Map.of("response", Map.of("item_list", List.of(Map.of("item_id", 123456L, "item_status", "NORMAL")))));
+        var body = new java.util.LinkedHashMap<>(request());
+        body.put("printDirectListing", true);
+        body.put("skuStocks", matrix.stocks(12));
+        body.put("printListingProfile", new com.yingdao.aicommerce.product.application.ProductPrintListingProfile(
+                "SHOPEE", "MY", capture.getTitle(), new BigDecimal("21.50"), 12, "2", "", "", List.of()));
+
+        var result = provider.publish(capture, "SHOPEE", connection.shop().getId(), body, () -> events.add("create_boundary"));
+
+        @SuppressWarnings("unchecked") ArgumentCaptor<Map<String, Object>> variations = ArgumentCaptor.forClass(Map.class);
+        var calls = inOrder(client);
+        calls.verify(client).shopPost(eq("/api/v2/product/add_item"), eq(connection), anyMap());
+        calls.verify(client).shopPost(eq("/api/v2/product/init_tier_variation"), eq(connection), variations.capture());
+        calls.verify(client).shopGet("/api/v2/product/get_model_list", connection, Map.of("item_id", 123456L));
+        calls.verify(client).shopPost(eq("/api/v2/product/unlist_item"), eq(connection), anyMap());
+        verify(client, times(1)).shopPost(eq("/api/v2/product/add_item"), eq(connection), anyMap());
+        assertThat(variations.getValue()).containsEntry("item_id", 123456L);
+        var models = (List<?>) variations.getValue().get("model");
+        assertThat(models.stream().map(model -> String.valueOf(((Map<?, ?>) model).get("model_sku"))).toList())
+                .containsExactlyElementsOf(codes);
+        for (Object raw : models) {
+            var model = (Map<?, ?>) raw;
+            assertThat((BigDecimal) model.get("original_price")).isEqualByComparingTo("21.50");
+            assertThat(model.get("seller_stock")).isEqualTo(List.of(Map.of("stock", 12)));
+        }
+        assertThat(result.providerResponse()).containsEntry("skuCount", 6).containsEntry("remoteStatus", "NORMAL");
+        assertThat((List<?>) result.providerResponse().get("models")).hasSize(6);
+    }
     @Test void actualAddItemUsesImmutableTemplateDescriptionAndParcelInKg() {
         when(videos.upload(capture,connection)).thenReturn(ShopeeProductVideoUploader.UploadedVideo.none());
         var body=new java.util.LinkedHashMap<>(request());

@@ -281,8 +281,11 @@ test('multi-shop UI submits each product to both stores with separate requests a
   assert.ok(h.workflowReads.length>=2,'Second store waits for first store workflow completion');
   h.c.stopProductBulkPolling();
 });
-test('print listing asks for shops and sends the direct listing intent to both stores', async () => {
-  const capture = {...fixture()[0], status:'READY', printProduction:true, stock:18, skuCount:2};
+test('print listing submits one task per store and shows every SKU', async () => {
+  const printSkus = [['BK', 'Black'], ['RD', 'Red']].flatMap(([colorCode, color]) => ['S', 'M', 'L'].map(size => ({
+    sku: `A01-${colorCode}-${size}-8F3A6C2D`, color, size
+  })));
+  const capture = {...fixture()[0], status:'READY', printProduction:true, stock:18, skuCount:printSkus.length};
   const h = harness([capture]);
   const select = h.node('#product-bulk-shop');
   h.c.activeMarketplaceShops = platform => platform === 'SHOPEE'
@@ -298,12 +301,20 @@ test('print listing asks for shops and sends the direct listing intent to both s
   assert.equal(h.node('#product-bulk-size-chart').hidden, true);
   assert.equal(h.node('#product-bulk-defaults').hidden, true);
   assert.equal(h.node('#product-bulk-main-style-status').hidden, true);
+  h.state.onWorkflowRead = async (id, workflowId) => ({data:{
+    id:workflowId, captureId:id, status:'SUCCEEDED', destinationPlatform:'SHOPEE',
+    shopId:workflowId.endsWith('shop-two') ? 'shop-two' : 'shop', printSkus
+  }});
   h.c.setProductBulkShopIds(['shop','shop-two']);
   h.c.changeProductBulkShop();
   await h.submit();
   assert.equal(h.posts.length, 2);
   assert.ok(h.posts.every(call => call.body.printDirectListing === true));
-  assert.match(h.node('#product-bulk-progress').innerHTML, /上架进度/);
+  await h.c.pollProductBulkProgress();
+  const progress = h.node('#product-bulk-progress').innerHTML;
+  assert.match(progress, /上架进度/);
+  assert.equal([...progress.matchAll(/销售规格 · 6 个 SKU · 2 个颜色选项/g)].length, 2);
+  for (const {sku} of printSkus) assert.equal(progress.split(sku).length - 1, 2);
   h.c.stopProductBulkPolling();
 });
 

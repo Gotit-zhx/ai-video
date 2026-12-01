@@ -48,6 +48,71 @@ class TikTokShopOfficialPublishingProviderTest {
     void selectedStyleReplacesOnlyTheMainGalleryAndIsRecheckedBeforeCreate() {
         verifyConfirmedDraftFlow("LOCAL", null, true);
     }
+
+    @Test
+    void oneV2ProductSendsAndReadsBackSixSkus() {
+        var authorization = mock(ShopAuthorizationService.class);
+        var client = mock(TikTokShopOfficialClient.class);
+        var skuMapper = mock(ProductCaptureSkuMapper.class);
+        var imageMapper = mock(ProductCaptureImageMapper.class);
+        var downloader = mock(MarketplaceImageDownloader.class);
+        var provider = provider(authorization, client, skuMapper, imageMapper, downloader);
+        var capture = capture();
+        var matrix = PrintSkuMatrix.create(capture);
+        var assets = matrix.imageAssets(capture);
+        org.springframework.test.util.ReflectionTestUtils.setField(provider, "mainImageAssets", assets);
+        var connection = connection("LOCAL", "PH");
+        when(authorization.connectionForPublishing("org-1", "shop-local", MarketplacePlatform.TIKTOK_SHOP))
+                .thenReturn(connection);
+        when(skuMapper.selectList(any())).thenReturn(matrix.skus());
+        when(imageMapper.selectList(any())).thenReturn(matrix.gallery());
+        when(downloader.downloadProductImage(anyString(), any(ProductCaptureImage.class))).thenReturn(
+                new MarketplaceImageDownloader.ImageBinary(new byte[]{1, 2, 3}, "image/png", ".png"));
+        when(client.apiVersion()).thenReturn("202309");
+        when(client.apiGet(eq("/product/202309/categories/601302/attributes"), eq("access-token"),
+                eq("shop-cipher"), anyMap())).thenReturn(Map.of("data", Map.of("attributes", List.of())));
+        var uploadCount = new java.util.concurrent.atomic.AtomicInteger();
+        when(client.apiMultipart(anyString(), eq(connection), any(), anyString(), anyString(), any(byte[].class), any()))
+                .thenAnswer(call -> uploadResponse("image-" + uploadCount.incrementAndGet()));
+        when(client.apiPost(eq("/product/202309/products/listing_check"), eq(connection), any(), any()))
+                .thenReturn(Map.of("data", Map.of("check_result", "PASS")));
+        var json = new ObjectMapper();
+        var remote = new java.util.concurrent.atomic.AtomicReference<List<Map<String, Object>>>();
+        when(client.apiPost(eq("/product/202309/products"), eq(connection), any(), any())).thenAnswer(call -> {
+            Map<String, Object> submitted = call.getArgument(3);
+            var values = json.convertValue(submitted.get("skus"), new tools.jackson.core.type.TypeReference<List<Map<String, Object>>>() {});
+            for (int index = 0; index < values.size(); index++) values.get(index).put("id", "remote-" + index);
+            remote.set(values);
+            return Map.of("data", Map.of("product_id", "product-1", "skus", values));
+        });
+        when(client.apiGet("/product/202309/products/product-1", "access-token", "shop-cipher", Map.of())).thenAnswer(call ->
+                Map.of("data", Map.of("id", "product-1", "status", "ACTIVATE", "skus", remote.get())));
+        var request = publishRequest();
+        request.put("printDirectListing", true);
+        request.put("skuStocks", matrix.stocks(12));
+        request.put("printListingProfile", new com.yingdao.aicommerce.product.application.ProductPrintListingProfile(
+                "TIKTOK_SHOP", "PH", capture.getTitle(), new BigDecimal("259.00"), 12, "601302", "", "", List.of()));
+        var boundary = mock(ProductPublishingProvider.ExternalCreateBoundary.class);
+
+        var result = provider.publish(capture, "TIKTOK_SHOP", "shop-local", request, boundary);
+
+        @SuppressWarnings("unchecked") ArgumentCaptor<Map<String, Object>> created = ArgumentCaptor.forClass(Map.class);
+        verify(client, times(1)).apiPost(eq("/product/202309/products"), eq(connection), eq(Map.of()), created.capture());
+        verify(boundary, times(1)).enter();
+        assertThat(created.getValue()).containsEntry("save_mode", "LISTING");
+        assertThat(remote.get().stream().map(sku -> sku.get("seller_sku")).toList())
+                .containsExactlyElementsOf(matrix.sellerSkus());
+        for (var sku : remote.get()) {
+            var price = (Map<?, ?>) sku.get("price");
+            assertThat((String) price.get("amount")).isEqualTo("259.00");
+            assertThat(price.get("currency")).isEqualTo("PHP");
+            assertThat(sku.get("inventory")).isEqualTo(List.of(Map.of("warehouse_id", "warehouse-1", "quantity", 12)));
+        }
+        assertThat(result.providerResponse()).containsEntry("skuCount", 6).containsEntry("attributeImageCount", 2L)
+                .containsEntry("verification", "CONFIRMED_BY_GET_PRODUCT");
+        assertThat(((Map<?, ?>) result.providerResponse().get("remoteSkuIds")).size()).isEqualTo(6);
+    }
+
     @Test
     void selectedSizeChartReachesInjectedBuilderAndBothOfficialProductRequests() {
         verifyConfirmedDraftFlow("LOCAL", null, false, false, true);
