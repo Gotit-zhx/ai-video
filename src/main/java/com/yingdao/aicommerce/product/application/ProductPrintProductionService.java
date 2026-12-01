@@ -122,7 +122,8 @@ public class ProductPrintProductionService {
         }
         int skuCount = templateOnly ? colors.size() * Math.max(sizes.size(), 1) : sourceSkus.size();
         if (templateOnly && skuCount > 500) throw bad("颜色与尺码组合不能超过 500 个 SKU");
-        String title = templateOnly ? primary.title() : source.getTitle();
+        String title = templateOnly
+                ? (primary.title().isBlank() ? template.name() : primary.title()) : source.getTitle();
         BigDecimal priceMin = templateOnly ? primary.price()
                 : sourceSkus.stream().map(ProductCaptureSku::getPrice).min(Comparator.naturalOrder()).orElseThrow();
         BigDecimal priceMax = templateOnly ? primary.price()

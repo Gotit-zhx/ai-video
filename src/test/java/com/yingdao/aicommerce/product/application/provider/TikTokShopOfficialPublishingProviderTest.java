@@ -49,15 +49,19 @@ class TikTokShopOfficialPublishingProviderTest {
         verifyConfirmedDraftFlow("LOCAL", null, true);
     }
 
-    @Test
-    void oneV2ProductSendsAndReadsBackSixSkus() {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void oneV2ProductSendsAndReadsBackSixSkus(boolean useAiTitle) {
         var authorization = mock(ShopAuthorizationService.class);
         var client = mock(TikTokShopOfficialClient.class);
         var skuMapper = mock(ProductCaptureSkuMapper.class);
         var imageMapper = mock(ProductCaptureImageMapper.class);
         var downloader = mock(MarketplaceImageDownloader.class);
         var provider = provider(authorization, client, skuMapper, imageMapper, downloader);
-        var capture = capture();
+        var seed = capture();
+        var capture = useAiTitle ? seed.forListing("", seed.getDescription(), seed.getCurrency(), seed.getPriceMin(), seed.getBrandName()) : seed;
+        var titles = mock(com.yingdao.aicommerce.product.application.ProductListingTitleService.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(provider, "listingTitles", titles);
         var matrix = PrintSkuMatrix.create(capture);
         var assets = matrix.imageAssets(capture);
         org.springframework.test.util.ReflectionTestUtils.setField(provider, "mainImageAssets", assets);
@@ -66,6 +70,8 @@ class TikTokShopOfficialPublishingProviderTest {
                 .thenReturn(connection);
         when(skuMapper.selectList(any())).thenReturn(matrix.skus());
         when(imageMapper.selectList(any())).thenReturn(matrix.gallery());
+        if (useAiTitle) when(titles.generatePrintTitle(eq(capture), any(), eq("TIKTOK_SHOP")))
+                .thenReturn("Women Printed Short Sleeve Crew Neck Tee");
         when(downloader.downloadProductImage(anyString(), any(ProductCaptureImage.class))).thenReturn(
                 new MarketplaceImageDownloader.ImageBinary(new byte[]{1, 2, 3}, "image/png", ".png"));
         when(client.apiVersion()).thenReturn("202309");
@@ -99,7 +105,9 @@ class TikTokShopOfficialPublishingProviderTest {
         @SuppressWarnings("unchecked") ArgumentCaptor<Map<String, Object>> created = ArgumentCaptor.forClass(Map.class);
         verify(client, times(1)).apiPost(eq("/product/202309/products"), eq(connection), eq(Map.of()), created.capture());
         verify(boundary, times(1)).enter();
-        assertThat(created.getValue()).containsEntry("save_mode", "LISTING");
+        assertThat(created.getValue()).containsEntry("save_mode", "LISTING").containsEntry("title",
+                useAiTitle ? "Women Printed Short Sleeve Crew Neck Tee" : capture.getTitle());
+        if (!useAiTitle) verifyNoInteractions(titles);
         assertThat(remote.get().stream().map(sku -> sku.get("seller_sku")).toList())
                 .containsExactlyElementsOf(matrix.sellerSkus());
         for (var sku : remote.get()) {

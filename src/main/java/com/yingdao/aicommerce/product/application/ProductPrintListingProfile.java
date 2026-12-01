@@ -80,7 +80,6 @@ public record ProductPrintListingProfile(String platform, String region, String 
 
     List<String> missing() {
         var missing = new ArrayList<String>();
-        if (title.isBlank()) missing.add("商品标题");
         if (price == null) missing.add("售价");
         if (stock == null) missing.add("库存");
         if (categoryId.isBlank()) missing.add("官方类目");

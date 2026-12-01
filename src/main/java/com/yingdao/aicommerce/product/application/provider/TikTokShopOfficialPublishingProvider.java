@@ -46,6 +46,10 @@ public class TikTokShopOfficialPublishingProvider implements ProductPublishingPr
     private final ObjectMapper objectMapper;
     private final TikTokProductVideoUploader videoUploader;
     private final TikTokProductDescription descriptionBuilder;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.yingdao.aicommerce.product.application.ProductListingTitleService listingTitles;
+    @org.springframework.beans.factory.annotation.Autowired
+    private ShopeeAttributeResolver listingAttributeVision;
     private final TikTokProductAttributeResolver attributeResolver;
     private final TikTokProductSizeChart sizeChartBuilder;
     private final TikTokShopListingCapabilityResolver listingCapabilityResolver;
@@ -111,7 +115,8 @@ public class TikTokShopOfficialPublishingProvider implements ProductPublishingPr
         List<ProductCaptureSku> skus = skus(capture);
         if (!com.yingdao.aicommerce.product.application.ProductPublicationSkuNaming.style(request.get("merchantStyleCode")).isEmpty())
             skus = publicationSkuNaming.apply(capture, skus, request);
-        List<ProductCaptureImage> images = images(capture);
+        List<ProductCaptureImage> referenceImages = images(capture);
+        List<ProductCaptureImage> images = referenceImages;
         var styleGallery = mainImageAssets == null ? null : mainImageAssets.gallery(capture, request);
         boolean directListing = ProductPrintProductionService.directListing(request);
         if (directListing && styleGallery == null) throw conflict("印花合成图尚未就绪");
@@ -151,8 +156,12 @@ public class TikTokShopOfficialPublishingProvider implements ProductPublishingPr
         if ("LOCAL_REPLICATION".equals(listingCapability.listingMethod())) {
             requireAvailableCrossBorderCategory(connection, categoryId, categoryVersion);
         }
+        boolean templateOffer = com.yingdao.aicommerce.product.application.ProductPrintListingProfile.templateOffer(request);
         List<Map<String, Object>> productAttributes = attributeResolver.resolve(connection, capture,
-                categoryId, categoryVersion, request.get("productAttributes"));
+                categoryId, categoryVersion, request.get("productAttributes"), referenceImages,
+                templateOffer ? listingAttributeVision : null);
+        String publishTitle = templateOffer && capture.getTitle().isBlank()
+                ? listingTitles.generatePrintTitle(capture, referenceImages, "TIKTOK_SHOP") : capture.getTitle();
         Map<String, Object> categoryRules = client.apiGet(
                 "/product/" + client.apiVersion() + "/categories/" + categoryId + "/rules",
                 connection.tokens().accessToken(), connection.shop().getShopCipher(),
@@ -177,7 +186,7 @@ public class TikTokShopOfficialPublishingProvider implements ProductPublishingPr
         body.remove("video");
         if (video.present()) body.put("video", Map.of("id", video.videoId()));
         body.put("save_mode", directListing ? "LISTING" : "AS_DRAFT");
-        body.put("title", capture.getTitle());
+        body.put("title", publishTitle);
         body.put("description", description.html());
         body.put("category_id", categoryId);
         body.put("category_version", categoryVersion);

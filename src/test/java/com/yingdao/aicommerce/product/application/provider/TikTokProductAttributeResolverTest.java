@@ -42,6 +42,29 @@ class TikTokProductAttributeResolverTest {
     }
 
     @Test
+    void fillsOnlyMissingTemplateAttributesAndPreservesLongOfficialIds() {
+        Shop shop = mock(Shop.class);
+        when(shop.getShopCipher()).thenReturn("cipher");
+        var connection = new MarketplaceAccess.Connection(shop,
+                new MarketplaceAccess.TokenSet("access", "refresh", Instant.now(), Instant.now(), List.of()));
+        var vision = mock(ShopeeAttributeResolver.class);
+        var capture = capture(Map.of());
+        when(client.apiVersion()).thenReturn("202309");
+        var officialDefinitions = List.of(
+                property("100", "Material", true, "110", "Cotton"),
+                property("200", "Sleeve Length", true, "1999999999999999992", "Long Sleeve",
+                        "1999999999999999993", "Short Sleeve"),
+                property("300", "Occasion", false, "310", "Casual"));
+        when(client.apiGet(anyString(), anyString(), anyString(), anyMap()))
+                .thenReturn(Map.of("data", Map.of("attributes", officialDefinitions)));
+        when(vision.inferMissing(eq(capture), eq(List.of()), eq("TIKTOK_SHOP:601302:v2"), eq(Map.of()), eq(List.of()),
+                argThat(missing -> missing.size() == 1 && "Sleeve Length".equals(missing.getFirst().get("name")))))
+                .thenAnswer(invocation -> List.of(Map.of("attribute_id", 0, "attribute_value_list", List.of(Map.of("value_id", 1)))));
+        assertThat(resolver.resolve(connection, capture, "601302", "v2", List.of(attribute("100", "110")), List.of(), vision))
+                .containsExactly(attribute("100", "110"), attribute("200", "1999999999999999993"));
+    }
+
+    @Test
     void mapsTheCollectedMalayShirtFactsToTargetIdsWithoutInferringCottonFromItsTitle() {
         List<Map<String, Object>> definitions = List.of(
                 property("material", "Material", true, "poly", "Polyester", "cotton", "Cotton"),

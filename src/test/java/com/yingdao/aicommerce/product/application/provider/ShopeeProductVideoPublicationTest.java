@@ -125,7 +125,15 @@ class ShopeeProductVideoPublicationTest {
         assertThat(source).extracting(ProductCaptureSku::getSellerSku).containsExactly("old-black","old-white");
     }
 
-    @Test void oneV2ItemGetsSixModelsBeforeActivation() {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void oneV2ItemGetsSixModelsBeforeActivation(boolean useAiTitle) {
+        ProductCapture capture = useAiTitle ? this.capture.forListing("", this.capture.getDescription(),
+                this.capture.getCurrency(), this.capture.getPriceMin(), this.capture.getBrandName()) : this.capture;
+        var titles = mock(com.yingdao.aicommerce.product.application.ProductListingTitleService.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(provider, "listingTitles", titles);
+        if (useAiTitle) when(titles.generatePrintTitle(eq(capture), anyList(), eq("SHOPEE")))
+                .thenReturn("Women Printed Short Sleeve Crew Neck Tee");
         var matrix = PrintSkuMatrix.create(capture);
         var assets = matrix.imageAssets(capture);
         org.springframework.test.util.ReflectionTestUtils.setField(provider, "mainImageAssets", assets);
@@ -154,8 +162,11 @@ class ShopeeProductVideoPublicationTest {
         var result = provider.publish(capture, "SHOPEE", connection.shop().getId(), body, () -> events.add("create_boundary"));
 
         @SuppressWarnings("unchecked") ArgumentCaptor<Map<String, Object>> variations = ArgumentCaptor.forClass(Map.class);
+        @SuppressWarnings("unchecked") ArgumentCaptor<Map<String, Object>> created = ArgumentCaptor.forClass(Map.class);
         var calls = inOrder(client);
-        calls.verify(client).shopPost(eq("/api/v2/product/add_item"), eq(connection), anyMap());
+        calls.verify(client).shopPost(eq("/api/v2/product/add_item"), eq(connection), created.capture());
+        if (useAiTitle) assertThat(created.getValue()).containsEntry("item_name", "Women Printed Short Sleeve Crew Neck Tee");
+        else verifyNoInteractions(titles);
         calls.verify(client).shopPost(eq("/api/v2/product/init_tier_variation"), eq(connection), variations.capture());
         calls.verify(client).shopGet("/api/v2/product/get_model_list", connection, Map.of("item_id", 123456L));
         calls.verify(client).shopPost(eq("/api/v2/product/unlist_item"), eq(connection), anyMap());

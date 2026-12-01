@@ -264,7 +264,7 @@ class ProductPublishWorkflowServiceTest {
     @Test
     void v2UsesTheSelectedMarketOfferAndKeepsItOnReplay() {
         var json = new ObjectMapper();
-        var ph = new ProductPrintListingProfile("SHOPEE", "PH", "Philippines title", BigDecimal.valueOf(299),
+        var ph = new ProductPrintListingProfile("SHOPEE", "PH", "", BigDecimal.valueOf(299),
                 8, "123", "", "", List.of());
         var my = new ProductPrintListingProfile("SHOPEE", "MY", "Malaysia title", new BigDecimal("19.50"),
                 0, "456", "", "", List.of());

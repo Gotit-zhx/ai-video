@@ -74,6 +74,8 @@ public class ShopeeOfficialPublishingProvider implements ProductPublishingProvid
     @org.springframework.beans.factory.annotation.Autowired
     private ShopeeAttributeResolver attributeResolver;
     @org.springframework.beans.factory.annotation.Autowired
+    private com.yingdao.aicommerce.product.application.ProductListingTitleService listingTitles;
+    @org.springframework.beans.factory.annotation.Autowired
     private com.yingdao.aicommerce.product.application.ProductListingLogisticsService listingLogistics;
 
     public ShopeeOfficialPublishingProvider(ShopAuthorizationService shopAuthorizationService,
@@ -124,7 +126,8 @@ public class ShopeeOfficialPublishingProvider implements ProductPublishingProvid
         if (!com.yingdao.aicommerce.product.application.ProductPublicationSkuNaming.style(request.get("merchantStyleCode")).isEmpty())
             allSkus = publicationSkuNaming.apply(capture, allSkus, request);
         boolean printProduction = !com.yingdao.aicommerce.product.application.ProductPrintProductionService.skuSuffix(capture, objectMapper).isEmpty();
-        List<ProductCaptureImage> images = images(capture);
+        List<ProductCaptureImage> referenceImages = images(capture);
+        List<ProductCaptureImage> images = referenceImages;
         var styleGallery = mainImageAssets == null ? null : mainImageAssets.gallery(capture, request);
         boolean directListing = ProductPrintProductionService.directListing(request);
         if (directListing && styleGallery == null) throw conflict("印花合成图尚未就绪");
@@ -159,10 +162,16 @@ public class ShopeeOfficialPublishingProvider implements ProductPublishingProvid
         publishPrices.add(itemPrice);
         for (ProductCaptureSku sku : skus) publishPrices.add(requiredPrice(
                 ShopeePublishPricing.price(ShopeePublishPricing.sourcePrice(sku), request), "SKU 缺少有效发布价格"));
-        String publishTitle = ShopeeProductTitle.prepare(capture, client, connection, categoryId, publishPrices);
-
+        boolean templateOffer = com.yingdao.aicommerce.product.application.ProductPrintListingProfile.templateOffer(request);
         List<?> publishAttributes = attributeResolver == null ? ShopeeMaterialDefaults.prepare(client, connection, categoryId, request)
-                : attributeResolver.prepare(capture, images, connection, categoryId, request);
+                : attributeResolver.prepare(capture, templateOffer ? referenceImages : images, connection, categoryId, request);
+        ProductCapture titleSource = capture;
+        if (templateOffer && capture.getTitle().isBlank()) {
+            String title = listingTitles.generatePrintTitle(capture, referenceImages, "SHOPEE");
+            titleSource = capture.forListing(title, capture.getDescription(), capture.getCurrency(),
+                    capture.getPriceMin(), capture.getBrandName());
+        }
+        String publishTitle = ShopeeProductTitle.prepare(titleSource, client, connection, categoryId, publishPrices);
 
         Map<String,Object> sizeChart = sizeCharts == null ? Map.of() : sizeCharts.prepare(capture, images, connection, categoryId, request);
 

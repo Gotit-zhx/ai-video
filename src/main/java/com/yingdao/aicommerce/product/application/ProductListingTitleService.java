@@ -38,6 +38,12 @@ public class ProductListingTitleService {
         if (!facts.containsKey("listingTemplate") && !facts.containsKey("description")) facts.put("description", capture.getDescription());
         return request(capture.getOrganizationId(), facts, images.stored(capture,capturedImages), platform);
     }
+    public String generatePrintTitle(ProductCapture capture, List<ProductCaptureImage> gallery, String platform) {
+        var facts = new LinkedHashMap<String, Object>();
+        facts.put("brandName", capture.getBrandName());
+        facts.put("description", capture.getDescription());
+        return request(capture.getOrganizationId(), facts, images.stored(capture, gallery), platform);
+    }
     public String generate(String organizationId, Map<String,Object> collected, String platform) {
         return request(organizationId, collected, images.captured(collected.get("images")), platform);
     }

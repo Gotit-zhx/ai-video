@@ -50,22 +50,31 @@ public class ShopeeAttributeResolver {
         if(definitions==null)throw bad("Shopee 未返回目标类目属性");
         Object supplied=request.get("productAttributes");
         if(!(supplied instanceof List<?> l)||l.isEmpty())if(request.get("shopeePayload") instanceof Map<?,?> p)supplied=p.get("attribute_list");
-        if (com.yingdao.aicommerce.product.application.ProductPrintListingProfile.templateOffer(request)) {
-            List<?> configured = supplied instanceof List<?> list ? list : List.of();
-            var missing = definitions.stream().filter(Map.class::isInstance).map(Map.class::cast)
-                    .filter(definition -> Boolean.TRUE.equals(definition.get("mandatory")) && !has(configured, definition.get("attribute_id")))
-                    .map(definition -> definition.get("name") + "（" + definition.get("attribute_id") + "）").toList();
-            if (!missing.isEmpty()) throw bad("请在采集模板填写类目属性：" + String.join("、", missing));
-            return configured;
+        boolean templateOffer = com.yingdao.aicommerce.product.application.ProductPrintListingProfile.templateOffer(request);
+        List<?> current = supplied instanceof List<?> list ? list : List.of();
+        Map<String,Object> normalized = templateOffer ? Map.of() : normalized(capture);
+        if (!templateOffer) {
+            current = ShopeeMaterialDefaults.resolve(current, definitions);
+            current = ShopeeAttributeFacts.resolve(current, definitions, normalized, capture.getTitle());
         }
-        Map<String,Object> normalized;
-        try { normalized=capture.getNormalizedData()==null?Map.of():json.readValue(capture.getNormalizedData(),Map.class); }
-        catch(Exception e){throw bad("采集属性数据无法读取");}
-        List<?> current=ShopeeMaterialDefaults.resolve(supplied instanceof List<?> l?l:List.of(),definitions);
-        current=ShopeeAttributeFacts.resolve(current,definitions,normalized,capture.getTitle());
-        List<Map<?,?>> missing=new ArrayList<>();
-        for(Object d:definitions)if(d instanceof Map<?,?> m && Boolean.TRUE.equals(m.get("mandatory")) && !has(current,m.get("attribute_id")))missing.add(m);
-        if(missing.isEmpty())return current;
+        List<Map<?,?>> missing = new ArrayList<>();
+        for (Object definition : definitions) {
+            if (definition instanceof Map<?,?> property && Boolean.TRUE.equals(property.get("mandatory"))
+                    && !has(current, property.get("attribute_id"))) missing.add(property);
+        }
+        return missing.isEmpty() ? current : inferMissing(capture, images, "SHOPEE:" + categoryId, normalized, current, missing);
+    }
+
+    private Map<String,Object> normalized(ProductCapture capture) {
+        try {
+            return capture.getNormalizedData() == null ? Map.of() : json.readValue(capture.getNormalizedData(), Map.class);
+        } catch (Exception e) {
+            throw bad("采集属性数据无法读取");
+        }
+    }
+
+    List<?> inferMissing(ProductCapture capture, List<ProductCaptureImage> images, String categoryKey,
+                         Map<String,Object> normalized, List<?> current, List<? extends Map<?,?>> missing) {
         try {
             Map<String,Object> facts=new LinkedHashMap<>();
             facts.put("title",capture.getTitle());facts.put("description",capture.getDescription());
@@ -78,7 +87,7 @@ public class ShopeeAttributeResolver {
                     .sorted(Comparator.comparingInt(i->"MAIN".equals(i.getRoleName())?0:"GALLERY".equals(i.getRoleName())?1:2))
                     .limit(6).toList();
             String signature=json.writeValueAsString(Map.of("org",capture.getOrganizationId(),"capture",capture.getId(),
-                    "category",categoryId,"facts",facts,"definitions",missing,"images",candidates.stream().map(i->i.getId()+":"+i.getOriginalUrl()).toList()));
+                    "category",categoryKey,"facts",facts,"definitions",missing,"images",candidates.stream().map(i->i.getId()+":"+i.getOriginalUrl()).toList()));
             String key=ShopeeProductVideoUploader.digest("SHA-256",signature.getBytes(StandardCharsets.UTF_8));
             Files.createDirectories(cache);Path saved=cache.resolve(key+".json");
             Map<String,Object> result;

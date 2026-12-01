@@ -2,6 +2,7 @@ package com.yingdao.aicommerce.product.application.provider;
 
 import com.yingdao.aicommerce.common.exception.BusinessException;
 import com.yingdao.aicommerce.product.domain.ProductCapture;
+import com.yingdao.aicommerce.product.domain.ProductCaptureImage;
 import com.yingdao.aicommerce.shop.application.MarketplaceAccess;
 import com.yingdao.aicommerce.shop.infrastructure.TikTokShopOfficialClient;
 import org.springframework.http.HttpStatus;
@@ -18,7 +19,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
-/** Resolves target-category product attributes from collected facts, without inferring missing facts.
+/** Resolves target-category product attributes from supplied values, product facts and optional image analysis.
  * Official contracts: get-attributes-202309 and create-product-202309 (verified 2026-09-10).
  * Get Attributes spells its required flag "is_requried"; accept the corrected spelling as well.
  */
@@ -74,9 +75,19 @@ public final class TikTokProductAttributeResolver {
         this.objectMapper = objectMapper;
     }
 
+    private interface MissingAttributeFiller {
+        void fill(List<Map<String,Object>> missing, Map<String,List<Map<String,Object>>> resolved);
+    }
+
     /** The category version must be the same target version used to select categoryId and create the product. */
     public List<Map<String, Object>> resolve(MarketplaceAccess.Connection connection, ProductCapture capture,
                                              String categoryId, String categoryVersion, Object suppliedAttributes) {
+        return resolve(connection, capture, categoryId, categoryVersion, suppliedAttributes, List.of(), null);
+    }
+
+    List<Map<String,Object>> resolve(MarketplaceAccess.Connection connection, ProductCapture capture,
+                                      String categoryId, String categoryVersion, Object suppliedAttributes,
+                                      List<ProductCaptureImage> images, ShopeeAttributeResolver vision) {
         if (categoryId == null || !categoryId.matches("[0-9]+")) throw conflict("TikTok Shop 目标叶子类目 ID 无效");
         if (categoryVersion == null || !Set.of("v1", "v2").contains(categoryVersion)) throw conflict("TikTok Shop 目标类目版本无效");
         Map<String, Object> response = client.apiGet(
@@ -85,11 +96,18 @@ public final class TikTokProductAttributeResolver {
                 Map.of("locale", "en-US", "category_version", categoryVersion));
         Object definitions = object(response.get("data")).get("attributes");
         if (!(definitions instanceof List<?> list)) throw conflict("TikTok Shop 官方类目属性响应缺少 attributes，未创建商品");
-        return resolveFromDefinitions(capture, list, suppliedAttributes);
+        MissingAttributeFiller fill = vision == null ? null : (missing, resolved) ->
+                inferMissing(vision, capture, images, categoryId + ":" + categoryVersion, missing, resolved);
+        return resolveFromDefinitions(capture, list, suppliedAttributes, fill);
     }
 
     public List<Map<String, Object>> resolveFromDefinitions(ProductCapture capture, List<?> definitions,
                                                             Object suppliedAttributes) {
+        return resolveFromDefinitions(capture, definitions, suppliedAttributes, null);
+    }
+
+    private List<Map<String,Object>> resolveFromDefinitions(ProductCapture capture, List<?> definitions,
+                                                            Object suppliedAttributes, MissingAttributeFiller fill) {
         Map<String, Map<String, Object>> properties = new LinkedHashMap<>();
         for (Object raw : definitions) {
             Map<String, Object> definition = object(raw);
@@ -124,17 +142,59 @@ public final class TikTokProductAttributeResolver {
             List<Map<String, Object>> matched = sourceValues(entry.getValue(), values);
             if (!matched.isEmpty()) resolved.put(entry.getKey(), matched);
         }
-        List<String> missing = new ArrayList<>();
-        for (Map.Entry<String, Map<String, Object>> entry : properties.entrySet()) {
-            if (!resolved.containsKey(entry.getKey()) && required(entry.getValue(), resolved)) {
-                missing.add(name(entry.getValue()) + "（" + entry.getKey() + "）");
-            }
+        var missing = missingRequired(properties, resolved);
+        while (!missing.isEmpty() && fill != null) {
+            int known = resolved.size();
+            fill.fill(missing, resolved);
+            if (resolved.size() <= known) break;
+            missing = missingRequired(properties, resolved);
         }
         if (!missing.isEmpty()) throw conflict("TikTok Shop 目标类目缺少可可靠匹配的必填商品属性："
-                + String.join("、", missing) + "。原商品资料未提供有效值，未创建商品");
+                + String.join("、", missing.stream().map(property -> name(property) + "（" + property.get("id") + "）").toList())
+                + "。原商品资料未提供有效值，未创建商品");
         List<Map<String, Object>> result = new ArrayList<>();
         resolved.forEach((id, values) -> result.add(Map.of("id", id, "values", List.copyOf(values))));
         return List.copyOf(result);
+    }
+
+    private List<Map<String,Object>> missingRequired(Map<String,Map<String,Object>> properties,
+                                                     Map<String,List<Map<String,Object>>> resolved) {
+        return properties.entrySet().stream().filter(entry -> !resolved.containsKey(entry.getKey())
+                && required(entry.getValue(), resolved)).map(Map.Entry::getValue).toList();
+    }
+
+    private void inferMissing(ShopeeAttributeResolver vision, ProductCapture capture, List<ProductCaptureImage> images,
+                              String categoryKey, List<Map<String,Object>> missing,
+                              Map<String,List<Map<String,Object>>> resolved) {
+        List<Map<String,Object>> definitions = new ArrayList<>();
+        List<List<Map<String,Object>>> officialValues = new ArrayList<>();
+        for (var definition : missing) {
+            var values = objects(definition.get("values")).stream()
+                    .filter(value -> text(value.get("id")) != null && text(value.get("name")) != null).toList();
+            if (values.isEmpty())
+                throw conflict("请在采集模板填写类目属性：" + name(definition) + "（" + definition.get("id") + "）");
+            var choices = new ArrayList<Map<String,Object>>();
+            for (var value : values) {
+                choices.add(Map.of("value_id", choices.size(), "name", value.get("name")));
+            }
+            // The existing vision protocol expects numeric IDs. Use local indices to preserve
+            // TikTok's long string IDs exactly until the selected official values are recovered.
+            definitions.add(Map.of("attribute_id", definitions.size(), "name", name(definition),
+                    "attribute_value_list", choices, "attribute_info", Map.of(
+                            "max_value_count", flag(definition.get("is_multiple_selection")) ? values.size() : 1)));
+            officialValues.add(values);
+        }
+        List<?> inferred = vision.inferMissing(capture, images, "TIKTOK_SHOP:" + categoryKey,
+                Map.of(), List.of(), definitions);
+        if (inferred.size() != missing.size()) throw conflict("TikTok Shop 必填商品属性识别不完整，请补齐后重试");
+        for (Object raw : inferred) {
+            Map<String,Object> attribute = object(raw);
+            int index = Integer.parseInt(text(attribute.get("attribute_id")));
+            var values = objects(attribute.get("attribute_value_list")).stream().map(value -> Map.<String,Object>of("id",
+                    text(officialValues.get(index).get(Integer.parseInt(text(value.get("value_id")))).get("id")))).toList();
+            var property = missing.get(index);
+            resolved.put(text(property.get("id")), suppliedValues(property, values));
+        }
     }
 
     private List<Map<String, Object>> sourceValues(Map<String, Object> definition, List<String> values) {

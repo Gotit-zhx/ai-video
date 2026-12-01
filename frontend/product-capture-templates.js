@@ -352,7 +352,7 @@
         } catch(error) { if (currentTarget()) setNotice(error.message); }
         finally { delete loadCategories.dataset.loading; lockControls(); }
       };
-      const title = profileField('商品标题', inputFor(profile, 'title', {maxLength:255}));
+      const title = profileField('商品标题', inputFor(profile, 'title', {maxLength:255, placeholder:'留空时由 AI 生成'}));
       const categoryRow = el('div', 'listing-category');
       categoryRow.append(profileField('官方类目编号', category), loadCategories, categories, notice);
       grid.append(regionField, title, priceLabel,
@@ -364,7 +364,7 @@
       const addAttribute = el('button', 'text-button', '添加属性');
       addAttribute.type = 'button';
       attributeHeading.append(el('strong', '', '类目属性'), addAttribute);
-      attributes.append(attributeHeading);
+      attributes.append(attributeHeading, el('p', 'listing-note', '上架时 AI 会补填缺少的必填属性。'));
       (profile.attributes || []).forEach((attribute, position) => {
         const row = el('div', 'listing-attribute');
         const id = inputFor(attribute, 'id', {maxLength:19, inputMode:'numeric'});

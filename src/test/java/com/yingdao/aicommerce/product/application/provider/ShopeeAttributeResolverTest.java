@@ -31,6 +31,29 @@ class ShopeeAttributeResolverTest {
         assertThatThrownBy(()->ShopeeAttributeResolver.merge(List.of(),List.of(definition),Map.of("attributes",List.of(answer,answer))));
     }
 
+    @Test void templateAttributesAreKeptAndOnlyMissingMandatoryChoicesReachPi() {
+        var client = mock(ShopeeOfficialClient.class);
+        var connection = mock(com.yingdao.aicommerce.shop.application.MarketplaceAccess.Connection.class);
+        var shop = mock(com.yingdao.aicommerce.shop.domain.Shop.class);
+        when(connection.shop()).thenReturn(shop);
+        when(shop.getOrganizationId()).thenReturn("org");
+        var capture = mock(ProductCapture.class);
+        when(capture.getOrganizationId()).thenReturn("org");
+        var configured = Map.of("attribute_id", 10, "attribute_value_list", List.of(Map.of("value_id", 99)));
+        var inferred = Map.of("attribute_id", 12, "attribute_value_list", List.of(Map.of("value_id", 34)));
+        when(client.shopGet(eq("/api/v2/product/get_attribute_tree"), eq(connection), anyMap())).thenReturn(
+                Map.of("response", Map.of("list", List.of(Map.of("category_id", 42, "attribute_tree",
+                        List.of(configured, definition))))));
+        var resolver = spy(new ShopeeAttributeResolver(client, null, null, null, null, new ObjectMapper(),
+                "http://unused.invalid", "unused", System.getProperty("java.io.tmpdir")));
+        doReturn(List.of(configured, inferred)).when(resolver)
+                .inferMissing(capture, List.of(), "SHOPEE:42", Map.of(), List.of(configured), List.of(definition));
+        assertThat(resolver.prepare(capture, List.of(), connection, 42,
+                Map.of("printListingProfile", Map.of(), "productAttributes", List.of(configured))))
+                .isEqualTo(List.of(configured, inferred));
+        verify(resolver).inferMissing(capture, List.of(), "SHOPEE:42", Map.of(), List.of(configured), List.of(definition));
+    }
+
     @Test void fixedCommerceOriginalReadsAuthorizedArchiveInsteadOfPublicUrl() {
         var h=new Images();String url=CommercePublicationDrafts.PREFIX+"tenant/key";
         var image=h.image("org","capture",url+"?original",url);
