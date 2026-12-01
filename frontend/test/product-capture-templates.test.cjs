@@ -119,12 +119,24 @@ test('the station picker configures one site per platform and edits the existing
   assert.deepEqual(h.writes[0].variants[0].listingProfiles.map(({ platform, region, title }) => [platform, region, title]),
     [['SHOPEE', 'PH', 'Shopee shirt'], ['TIKTOK_SHOP', 'TH', 'New TikTok shirt']]);
 
-  h.panel(h.tiktok).querySelector('.ct-listing-profile > button').click();
-  assert.equal(h.region(h.tiktok).value, '');
-  assert.equal(h.document.activeElement, h.region(h.tiktok));
+  assert.doesNotMatch(h.panel(h.tiktok).textContent, /删除此站点/);
+});
+
+test('listing profiles hide attribute editing and preserve existing attributes on save', async t => {
+  const template = storedTemplate();
+  const attributes = [{id:'123', values:[{id:'456', name:''}]}];
+  template.variants[0].listingProfiles[0].attributes = attributes;
+  const h = await workspace(t, {template});
+  for (const tab of [h.shopee, h.tiktok]) {
+    tab.click();
+    assert.doesNotMatch(h.panel(tab).textContent, /类目属性|添加属性|删除此站点|补填缺少的必填属性/);
+    assert.match(h.panel(tab).textContent, /读取官方类目/);
+  }
+  h.shopee.click();
+  h.input(h.title(h.shopee), 'New Shopee title');
   h.get('#ct-save').click();
   await new Promise(setImmediate);
-  assert.deepEqual(h.writes[1].variants[0].listingProfiles.map(({ platform }) => platform), ['SHOPEE']);
+  assert.deepEqual(h.writes[0].variants[0].listingProfiles[0].attributes, attributes);
 });
 
 test('existing multiple sites stay stored and can be viewed individually, including in read-only mode', async t => {
@@ -153,4 +165,46 @@ test('existing multiple sites stay stored and can be viewed individually, includ
   assert.equal(readOnly.title(readOnly.tiktok).value, 'Updated Thai TikTok shirt');
   assert.equal(readOnly.title(readOnly.tiktok).disabled, true);
   assert.equal(readOnly.writes.length, 0);
+});
+
+test('color size edits and copies preserve independent rows and legacy shared sizes after reload', async t => {
+  const template = storedTemplate();
+  const variant = template.variants[0];
+  variant.colors.push({id:'red', name:'Red', hex:'#CC2211', colorCode:'RD'},
+    {id:'gray', name:'Gray', hex:'#777777', colorCode:'GY', sizes:[]});
+  variant.sizes = [{id:'legacy-m', name:'M', sizeCode:'M', chestCm:102, lengthCm:60, shoulderCm:40, sleeveCm:21}];
+  const store = {template};
+  const h = await workspace(t, store);
+  const scope = (workspace, id) => workspace.get(`[data-color-id="${id}"]`);
+  const chest = root => root.querySelector('.ct-size-row input[type=number]');
+  assert.equal(chest(scope(h, 'black')).value, '102');
+  assert.equal(chest(scope(h, 'red')).value, '102');
+  assert.equal(chest(scope(h, 'gray')), null);
+
+  h.input(chest(scope(h, 'black')), '104');
+  assert.equal(chest(scope(h, 'red')).value, '102');
+  const copy = destination => {
+    const source = scope(h, 'black');
+    source.open = true;
+    const target = source.querySelector('.ct-size-target');
+    target.value = destination;
+    target.dispatchEvent(new h.document.defaultView.Event('change', {bubbles:true}));
+    source.querySelector('.ct-size-toolbar button:last-child').click();
+    assert.equal(scope(h, 'black').open, true);
+  };
+  copy('gray');
+  assert.equal(chest(scope(h, 'gray')).value, '104');
+  assert.equal(chest(scope(h, 'red')).value, '102');
+  copy('all');
+  h.input(chest(scope(h, 'red')), '105');
+  assert.equal(chest(scope(h, 'black')).value, '104');
+  h.get('#ct-save').click();
+  await new Promise(setImmediate);
+
+  const groups = h.writes[0].variants[0].colors.map(color => color.sizes[0]);
+  assert.equal(new Set(groups.map(size => size.id)).size, 3);
+  assert.deepEqual(groups.map(size => [size.name, size.sizeCode, size.chestCm, size.lengthCm, size.shoulderCm, size.sleeveCm]),
+    [['M','M',104,60,40,21], ['M','M',105,60,40,21], ['M','M',104,60,40,21]]);
+  const reopened = await workspace(t, store);
+  assert.deepEqual(['black','red','gray'].map(id => chest(scope(reopened, id)).value), ['104','105','104']);
 });

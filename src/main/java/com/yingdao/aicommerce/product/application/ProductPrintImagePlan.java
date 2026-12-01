@@ -132,7 +132,8 @@ record ProductPrintImagePlan(String name, List<Slot> slots) {
         }).toList();
         var matched = new LinkedHashMap<Map<String, Object>, Offer>();
         var configuredSizeCodes = new LinkedHashMap<String, String>();
-        if (style.sizes().isEmpty()) {
+        var colorSizes = color.effectiveSizes(style.sizes());
+        if (colorSizes.isEmpty()) {
             if (colorOffers.isEmpty()) {
                 var sizes = new HashSet<String>();
                 for (var offer : offers) {
@@ -144,7 +145,7 @@ record ProductPrintImagePlan(String name, List<Slot> slots) {
                     matched.putIfAbsent(withColor(offer.attributes(), color.name()), offer);
             }
         } else {
-            for (var size : style.sizes()) {
+            for (var size : colorSizes) {
                 String standard = standardSize(size.name());
                 String label = standard.isEmpty() ? size.name() : standard;
                 String sizeCode = standard.isEmpty() && size.sizeCode() != null && !size.sizeCode().isBlank()

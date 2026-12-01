@@ -52,6 +52,7 @@
       input.checked = selectedIds.has(input.value) || Boolean(saved && saved.id === activeResult);
       input.closest('label').toggleAttribute('data-extracted', Boolean(saved));
     });
+    get('source-images').querySelectorAll('button').forEach(button => { button.disabled = busy || Boolean(preparation); });
     get('recent').querySelectorAll('button').forEach(button => { button.disabled = busy; });
     get('upload').disabled = get('upload-files').disabled = busy || Boolean(preparation);
     get('upload-close').disabled = busy;
@@ -238,7 +239,8 @@
     get('product-title').textContent = capture.title || '已采集商品';
     get('photo-count').textContent = String(capture.images.length);
     renderRecent();
-    get('source-result').hidden = false;
+    get('source-result').hidden = !capture.images.length;
+    get('source-images').replaceChildren();
     capture.images.forEach((photo, index) => {
       const label = document.createElement('label');
       const input = document.createElement('input');
@@ -263,10 +265,54 @@
       image.referrerPolicy = 'no-referrer';
       surface.append(image);
       label.append(input, surface);
-      get('source-images').append(label);
+      const card = document.createElement('div');
+      card.className = 'pc-source-image';
+      const remove = document.createElement('button');
+      remove.className = 'pc-delete-image';
+      remove.type = 'button';
+      remove.textContent = '删除';
+      remove.setAttribute('aria-label', `删除商品图 ${index + 1}`);
+      remove.addEventListener('click', () => void removeSourceImage(photo.id));
+      card.append(label, remove);
+      get('source-images').append(card);
     });
     get('print-section').hidden = false;
     updateActions();
+  }
+
+  async function removeSourceImage(imageId) {
+    if (!capture || busy || preparation || !window.confirm('删除这张商品图？')) return;
+    const source = capture;
+    busy = true;
+    updateActions();
+    status('source-status', '正在删除…');
+    try {
+      const updated = await request(`${endpoint}/${encodeURIComponent(source.captureId)}/images/${encodeURIComponent(imageId)}`, {
+        method: 'DELETE'
+      });
+      if (capture !== source) return;
+      if (updated.captureId !== source.captureId || !Array.isArray(updated.images)) throw new Error('删除结果读取失败，请刷新记录。');
+      source.images = sourceImages(updated);
+      const remaining = new Set(source.images.map(photo => photo.id));
+      for (const id of selectedIds) if (!remaining.has(id)) selectedIds.delete(id);
+      get('confirm-model').checked = false;
+      renderSource();
+      status('source-status', source.images.length ? '已删除图片' : '此记录暂无商品图。');
+    } catch (error) {
+      if (capture === source) status('source-status', error.message || '删除失败，请重试。', true);
+    } finally {
+      if (capture === source) {
+        busy = false;
+        renderResults();
+        updateActions();
+        const focus = get('source-images').querySelector('button') || get('upload');
+        focus.focus({preventScroll: true});
+      }
+    }
+  }
+
+  function sourceImages(data) {
+    return (data.images || []).map(photo => ({...photo, src: imageUrl(photo.url)})).filter(photo => photo.id && photo.src);
   }
 
   function resultLabel(result) {
@@ -482,14 +528,10 @@
     try {
       const data = await request(`${endpoint}/${encodeURIComponent(id)}`);
       if (run !== revision) return;
-      const images = (data.images || []).map(photo => ({...photo, src: imageUrl(photo.url)})).filter(photo => photo.id && photo.src);
-      if (!images.length) {
-        status('source-status', '该记录没有可用图片，请用 v2.0 插件重新采集。', true);
-        return;
-      }
+      const images = sourceImages(data);
       capture = {...data, images};
       renderSource();
-      status('source-status');
+      status('source-status', images.length ? '' : '此记录暂无商品图。');
       await refreshResults();
     } catch (error) {
       if (run !== revision) return;

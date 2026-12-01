@@ -25,7 +25,16 @@ public class ProductCaptureTemplateService {
     private final JdbcTemplate db;
     private final CommerceImageArchive archive;
     private final ObjectMapper json;
-    public record Color(String id, String name, String hex, String colorCode) {}
+    public record Color(String id, String name, String hex, String colorCode,
+                        @JsonInclude(JsonInclude.Include.NON_NULL) List<Size> sizes) {
+        public Color(String id, String name, String hex, String colorCode) {
+            this(id, name, hex, colorCode, null);
+        }
+
+        List<Size> effectiveSizes(List<Size> shared) {
+            return sizes == null ? shared : sizes;
+        }
+    }
     public record Size(String id, String name, String sizeCode, BigDecimal chestCm, BigDecimal lengthCm,
                        BigDecimal shoulderCm, BigDecimal sleeveCm) {}
     public record Variant(String id, String name, String imageId, List<Color> colors, String styleCode,
@@ -151,12 +160,25 @@ public class ProductCaptureTemplateService {
     private Save preserveUnspecifiedFields(String id, Save input, PlatformPrincipal user) {
         if (input == null || input.version() <= 0 || input.variants() == null || input.variants().size() != 1) return input;
         var variant = input.variants().getFirst();
-        if (variant == null || (variant.sizes() != null && variant.listingProfiles() != null)) return input;
+        if (variant == null) return input;
+        boolean missingColorSizes = variant.colors() != null && variant.colors().stream()
+                .anyMatch(color -> color != null && color.sizes() == null);
+        if (!missingColorSizes && variant.sizes() != null && variant.listingProfiles() != null) return input;
         var stored = view(row(id, user.organizationId()), user.organizationId(), false).variants().stream()
                 .filter(candidate -> Objects.equals(candidate.id(), variant.id())).findFirst();
         if (stored.isEmpty()) return input;
+        List<Color> colors = variant.colors();
+        if (missingColorSizes) {
+            var storedSizes = new java.util.HashMap<String, List<Size>>();
+            for (var color : stored.get().colors()) {
+                if (color.sizes() != null) storedSizes.put(color.id(), color.sizes());
+            }
+            colors = colors.stream().map(color -> color != null && color.sizes() == null
+                    ? new Color(color.id(), color.name(), color.hex(), color.colorCode(), storedSizes.get(color.id()))
+                    : color).toList();
+        }
         var merged = new Variant(variant.id(), variant.name(), variant.imageId(),
-                variant.colors(), variant.styleCode(),
+                colors, variant.styleCode(),
                 variant.sizes() == null ? stored.get().sizes() : variant.sizes(),
                 variant.listingProfiles() == null ? stored.get().listingProfiles() : variant.listingProfiles());
         return new Save(input.version(), input.name(), input.description(), List.of(merged), input.draft());
@@ -222,7 +244,8 @@ public class ProductCaptureTemplateService {
                 String hex = text(c.hex(), 7, false, "颜色色值").toUpperCase(Locale.ROOT);
                 if (hex.matches("#[A-F0-9]{3}")) hex = "#" + hex.charAt(1) + hex.charAt(1) + hex.charAt(2) + hex.charAt(2) + hex.charAt(3) + hex.charAt(3);
                 if (required && !hex.matches("#[A-F0-9]{6}")) throw bad("颜色须为有效的 HEX 色值");
-                colors.add(new Color(c.id(), colorName, hex, colorCode));
+                colors.add(new Color(c.id(), colorName, hex, colorCode,
+                        c.sizes() == null ? null : normalizeSizes(c.sizes(), required)));
             }
             variants.add(new Variant(v.id(), variantName, imageId.isEmpty() ? null : imageId, List.copyOf(colors), styleCode,
                     normalizeSizes(v.sizes(), required), ProductPrintListingProfile.normalize(v.listingProfiles())));
@@ -231,7 +254,7 @@ public class ProductCaptureTemplateService {
     }
     static List<Size> normalizeSizes(List<Size> sizes, boolean required) {
         if (sizes == null || sizes.isEmpty()) return List.of();
-        if (sizes.size() > 30) throw bad("每个款式最多配置 30 个尺码");
+        if (sizes.size() > 30) throw bad("每组尺码最多配置 30 个");
         var ids = new HashSet<String>();
         var names = new HashSet<String>();
         var codes = new HashSet<String>();
@@ -246,7 +269,7 @@ public class ProductCaptureTemplateService {
             if (required && code.isEmpty() && name.matches("[A-Za-z0-9]{1,16}")) code = name.toUpperCase(Locale.ROOT);
             if (required && !code.matches("[A-Z0-9]{1,16}")) throw bad("尺码编码请输入 1 至 16 位英文字母或数字");
             if (required && (!names.add(name.toUpperCase(Locale.ROOT)) || !codes.add(code))) {
-                throw bad("同一款式的尺码名称和编码不能重复");
+                throw bad("同一组尺码的名称和编码不能重复");
             }
             result.add(new Size(size.id(), name, code, measurement(size.chestCm()), measurement(size.lengthCm()),
                     measurement(size.shoulderCm()), measurement(size.sleeveCm())));

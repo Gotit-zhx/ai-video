@@ -52,6 +52,20 @@
 .pc-workspace fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 .pc-workspace legend { padding: 0; color: var(--muted); }
 .pc-source-images { display: grid; grid-template-columns: repeat(auto-fill, minmax(72px, 1fr)); gap: 8px; margin-top: 9px; }
+.pc-source-image { min-width: 0; }
+.pc-delete-image {
+  display: block;
+  width: 100%;
+  min-height: 28px;
+  margin-top: 3px;
+  padding: 2px 6px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+}
+.pc-delete-image:hover:not(:disabled) { color: var(--danger, var(--ink)); text-decoration: underline; }
 .pc-source-images label { position: relative; min-width: 0; }
 .pc-source-images input { position: absolute; width: 1px; height: 1px; opacity: 0; }
 .pc-source-images img { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; background: var(--surface-soft); }

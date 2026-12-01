@@ -19,6 +19,7 @@ import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.matches;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -70,6 +71,32 @@ class ProductPrintCaptureServiceTest {
         when(samples.captureResults(capture.getId(), editor)).thenReturn(List.of(result));
         assertEquals(List.of(result), service.results(capture.getId(), editor));
         verifyNoInteractions(sourceArchives, archive, downloader);
+    }
+
+    @Test
+    void removalOmitsTheSourceFromFutureExtractionWhileKeepingExistingResults() {
+        var capture = new ProductCapture("org-a", "u", "key", "hash", "SHOPEE",
+                "https://shopee.ph/product/105/209", "105", "209", "印花 T 恤", null, null, null,
+                null, null, null, "{}", "{}");
+        var removed = image(capture, "https://images.example.com/removed.jpg", "MAIN");
+        var remaining = image(capture, "https://images.example.com/remaining.jpg", "SKU");
+        var source = new ProductCaptureService.PrintSource(capture, List.of(removed, remaining));
+        var result = new CommerceSampleService.CaptureResult(removed.getId(), "print", "READY", "/image", null, false);
+        when(captures.getPrintSource(capture.getId(), editor)).thenReturn(source);
+        when(captures.printSourceImageHidden(removed)).thenReturn(true);
+
+        assertEquals(HttpStatus.FORBIDDEN, assertThrows(BusinessException.class,
+                () -> service.removeImage(capture.getId(), removed.getId(), principal("product:view"))).getStatus());
+        var updated = service.removeImage(capture.getId(), removed.getId(), editor);
+        verify(captures).removePrintSourceImage(capture.getId(), removed.getId(), editor);
+        assertEquals(List.of(new ProductPrintCaptureService.Image(remaining.getId(), remaining.getOriginalUrl())),
+                updated.images());
+        assertEquals(HttpStatus.NOT_FOUND, assertThrows(BusinessException.class,
+                () -> service.extract(capture.getId(), removed.getId(), true, "request-id", editor)).getStatus());
+        verifyNoInteractions(sourceArchives, archive, downloader, samples);
+
+        when(samples.captureResults(capture.getId(), editor)).thenReturn(List.of(result));
+        assertEquals(List.of(result), service.results(capture.getId(), editor));
     }
 
     @Test

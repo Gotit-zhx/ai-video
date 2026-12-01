@@ -69,6 +69,31 @@ class ProductCaptureTemplateMySqlTest {
         assertEquals(HttpStatus.NOT_FOUND,assertThrows(BusinessException.class,()->service.image(image,other)).getStatus());
         assertEquals(HttpStatus.NOT_FOUND,assertThrows(BusinessException.class,()->service.save(UUID.randomUUID().toString(),input,other)).getStatus());
     }
+    @Test void savesIndependentColorSizesAndPreservesThemOnOlderClientWrites() {
+        String id = UUID.randomUUID().toString();
+        String image = upload();
+        String style = UUID.randomUUID().toString();
+        String white = UUID.randomUUID().toString();
+        String black = UUID.randomUUID().toString();
+        var small = new ProductCaptureTemplateService.Size(UUID.randomUUID().toString(), "S", "S",
+                null, null, null, null);
+        var medium = new ProductCaptureTemplateService.Size(UUID.randomUUID().toString(), "M", "M",
+                null, null, null, null);
+        var colors = List.of(new ProductCaptureTemplateService.Color(white, "White", "#FFFFFF", "WH", List.of(small)),
+                new ProductCaptureTemplateService.Color(black, "Black", "#111111", "BK", List.of(medium)));
+        var variant = new ProductCaptureTemplateService.Variant(style, "Shirt", image, colors, "A01", List.of(small, medium));
+        var saved = service.save(id, new ProductCaptureTemplateService.Save(0, "Sizes", "", List.of(variant)), owner);
+        assertEquals(colors, service.get(id, owner).variants().getFirst().colors());
+
+        var olderColors = List.of(new ProductCaptureTemplateService.Color(white, "White", "#FFFFFF", "WH"),
+                new ProductCaptureTemplateService.Color(black, "Black", "#111111", "BK"));
+        var olderVariant = new ProductCaptureTemplateService.Variant(style, "Edited shirt", image, olderColors, "A01");
+        service.save(id, new ProductCaptureTemplateService.Save(saved.version(), "Sizes", "", List.of(olderVariant)), owner);
+        var restored = service.get(id, owner).variants().getFirst();
+        assertEquals("Edited shirt", restored.name());
+        assertEquals(colors, restored.colors());
+    }
+
     @Test void savesPartialDraftsWithoutReplacingTheLastUsableStyle() {
         String id = UUID.randomUUID().toString();
         var partial = new ProductCaptureTemplateService.Variant(UUID.randomUUID().toString(), "", null, List.of(), "A");

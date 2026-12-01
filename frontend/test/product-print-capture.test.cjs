@@ -30,6 +30,8 @@ async function workspace(t, submit, history = [], styles = {ready: [shortSleeve]
   const bulk = [];
   const sourceReads = [];
   const uploads = [];
+  const removals = [];
+  let remaining = photos.slice();
   window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
   window.HTMLDialogElement.prototype.close = function () { this.open = false; };
   window.HTMLCanvasElement.prototype.toBlob = function (callback) {
@@ -55,10 +57,17 @@ async function workspace(t, submit, history = [], styles = {ready: [shortSleeve]
       uploads.push(options.body);
       return success({captureId});
     }
+    if (path.startsWith(`${endpoint}/${captureId}/images/`)) {
+      assert.equal(options.method, 'DELETE');
+      const id = path.split('/').at(-1);
+      removals.push(id);
+      remaining = remaining.filter(photo => photo.id !== id);
+      return success({captureId, title: captures[0].title, images: remaining});
+    }
     const selected = captures.find(item => path === `${endpoint}/${item.id}`);
     if (selected) {
       sourceReads.push(path);
-      return success({captureId: selected.id, title: selected.title, images: photos});
+      return success({captureId: selected.id, title: selected.title, images: selected.id === captureId ? remaining : photos});
     }
     if (path === `${endpoint}/${captureId}/results`) return success(history);
     if (path === `${endpoint}/${otherCaptureId}/results`) return success([]);
@@ -94,7 +103,7 @@ async function workspace(t, submit, history = [], styles = {ready: [shortSleeve]
   await flush();
 
   return {
-    window, get, drafts, bulk, sourceReads, uploads,
+    window, get, drafts, bulk, sourceReads, uploads, removals,
     submissions, resultLookups,
     resultButtons: () => [...get('results').querySelectorAll('[data-result]')],
     sourceImages: () => [...get('source-images').querySelectorAll('input')],
@@ -173,6 +182,40 @@ test('the selected capture toggles all left-side details while preserving the pr
   assert.equal(app.get('current-capture-platform').textContent, 'TikTok Shop');
   assert.equal(app.get('recent').children.length, 0);
   assert.deepEqual(app.sourceReads, [`${endpoint}/${captureId}`, `${endpoint}/${otherCaptureId}`]);
+});
+
+test('deleting selected source images persists when reopened and keeps earlier print results', async t => {
+  const app = await workspace(t, result, [result('a')]);
+  const removeButtons = () => [...app.get('source-images').querySelectorAll('button')];
+  app.window.confirm = () => false;
+  removeButtons()[1].click();
+  await flush();
+  assert.deepEqual(app.removals, []);
+
+  app.window.confirm = () => true;
+  app.sourceImages()[1].click();
+  app.get('confirm-model').click();
+  removeButtons()[1].click();
+  await flush();
+  assert.deepEqual(app.removals, ['b']);
+  assert.deepEqual(app.sourceImages().map(input => input.value), ['a', 'c']);
+  assert.equal(app.get('confirm-model').checked, false);
+  assert.deepEqual(app.resultButtons().map(button => button.dataset.result), ['print-a']);
+
+  app.get('recent').querySelector('button').click();
+  await flush();
+  app.get('recent').querySelector('button').click();
+  await flush();
+  assert.deepEqual(app.sourceImages().map(input => input.value), ['a', 'c']);
+  removeButtons()[0].click();
+  await flush();
+  removeButtons()[0].click();
+  await flush();
+  assert.deepEqual(app.removals, ['b', 'a', 'c']);
+  assert.equal(app.get('photo-count').textContent, '0');
+  assert.match(app.get('source-status').textContent, /暂无商品图/);
+  assert.deepEqual(app.resultButtons().map(button => button.dataset.result), ['print-a']);
+  assert.deepEqual(app.submissions, []);
 });
 
 test('a batch continues after one refusal and completed prints remain selectable', async t => {

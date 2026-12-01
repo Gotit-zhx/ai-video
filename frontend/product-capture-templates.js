@@ -8,7 +8,7 @@
   const icon = (name) => `<svg class="ct-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="${icons[name] || icons.layers}"/></svg>`;
   all('[data-icon]').forEach((el) => el.outerHTML = icon(el.dataset.icon));
   const uid = () => crypto.randomUUID();
-  const color = (name,hex) => ({id:uid(),name,hex,colorCode:''});
+  const color = (name,hex) => ({id:uid(),name,hex,colorCode:'',sizes:[]});
   const markets = {PH:'菲律宾', MY:'马来西亚', TH:'泰国', VN:'越南', SG:'新加坡', ID:'印度尼西亚',
     TW:'中国台湾', US:'美国', GB:'英国', JP:'日本', BR:'巴西', MX:'墨西哥', DE:'德国', FR:'法国', IT:'意大利', ES:'西班牙'};
   const currencies = {PH:'PHP', MY:'MYR', TH:'THB', VN:'VND', SG:'SGD', ID:'IDR', TW:'TWD',
@@ -41,7 +41,7 @@
       version:template.version||0,draft,name:template.name,description:template.description,
       variants: template.variants.map(v => ({
         id: v.id, name: v.name, imageId: v.imageId, styleCode: v.styleCode,
-        colors: v.colors.map(c => ({id: c.id, name: c.name, hex: c.hex, colorCode: c.colorCode})),
+        colors: v.colors.map(c => ({id: c.id, name: c.name, hex: c.hex, colorCode: c.colorCode, sizes: c.sizes})),
         sizes: v.sizes || [],
         listingProfiles: (v.listingProfiles || []).map(profile => ({...profile,
           attributes: (profile.attributes || []).filter(attribute => attribute.id && attribute.values?.some(value => value.id || value.name))
@@ -53,7 +53,7 @@
   function lockControls(){
     all('.ct-editor input, .ct-editor select, .ct-editor button').forEach(node => {
       if (!node.closest('.ct-settings-section') && !node.matches('[data-ct-listing-platform], [data-ct-listing-site-navigation]')) {
-        node.disabled = busy || !canEdit || node.dataset.loading === 'true';
+        node.disabled = busy || !canEdit || node.dataset.loading === 'true' || node.dataset.unavailable === 'true';
       }
     });
     $('save').disabled = busy || !canEdit || Boolean(edits.get(selected)?.pending);
@@ -120,7 +120,7 @@
     });
     if(!list.children.length)list.append(el('p','empty-list','未找到模板'));lockControls();
   }
-  function drawEditor(){const t=current();$('editor-title').textContent=t.name||'填写模板';$('template-name').value=t.name;$('template-description').value=t.description;drawVariant();drawSizes();drawListingProfiles();}
+  function drawEditor(){const t=current();$('editor-title').textContent=t.name||'填写模板';$('template-name').value=t.name;$('template-description').value=t.description;drawVariant();drawListingProfiles();}
   function drawVariant(){const v=active();picking=null;$('dropzone').classList.remove('picking');$('image-hint').textContent='';$('image-hint').hidden=true;$('variant-name').value=v.name;$('style-code').value=v.styleCode||'';
     $('product-image').hidden=!v.image;if(v.image)$('product-image').src=v.image;else $('product-image').removeAttribute('src');
     $('image-empty').hidden=!!v.image;$('replace-image').hidden=!v.image;$('sample-tag').hidden=!v.sample;$('image-filename').textContent=v.filename||'尚未上传图片';drawColors();
@@ -128,7 +128,9 @@
   function normalize(value){const hex=value.trim().replace(/^#/,'');if(/^[a-f\d]{3}$/i.test(hex))return '#'+hex.split('').map(c=>c+c).join('').toUpperCase();return /^[a-f\d]{6}$/i.test(hex)?'#'+hex.toUpperCase():null;}
   function drawPalette(){const v=active();$('color-count').textContent=`(${v.colors.length})`;$('palette').replaceChildren();v.colors.filter(c=>normalize(c.hex)).forEach(c=>{const swatch=el('span','palette-chip');swatch.style.backgroundColor=c.hex;swatch.title=`${c.name} ${c.hex}`;$('palette').append(swatch);});drawList();lockControls();}
   function drawColors(){
-    const container=$('colors');container.replaceChildren();const v=active();
+    const container=$('colors');
+    const expanded = new Set([...container.querySelectorAll('details[open]')].map(section => section.dataset.colorId));
+    container.replaceChildren();const v=active();
     v.colors.forEach((c,i)=>{const row=el('div','color-row');const swatch=el('input');swatch.type='color';swatch.value=c.hex||'#FFFFFF';swatch.setAttribute('aria-label',`选择第 ${i+1} 个颜色`);
       const name=el('input');name.value=c.name;name.placeholder='颜色名称';name.maxLength=24;name.setAttribute('aria-label',`第 ${i+1} 个颜色名称`);
       const code=el('input');code.value=c.colorCode||'';code.placeholder='如：BK';code.maxLength=16;code.spellcheck=false;code.setAttribute('aria-label',`第 ${i+1} 个颜色编码`);
@@ -142,7 +144,8 @@
         if(!v.image){toast('请先上传图片。');return;}picking=c.id;$('dropzone').classList.add('picking');$('image-hint').hidden=false;$('image-hint').textContent='点击图片取色，Esc 取消。';
       };
       const remove=el('button');remove.type='button';remove.innerHTML=icon('close');remove.title='删除颜色';remove.setAttribute('aria-label',`删除第 ${i+1} 个颜色`);remove.onclick=()=>{v.colors=v.colors.filter(item=>item.id!==c.id);changed();drawColors();};
-      row.append(swatch,name,code,hex,pick,remove,error);container.append(row);
+      row.append(swatch,name,code,hex,pick,remove,error);
+      container.append(row, colorSizesSection(c, i, expanded.has(c.id)));
     });
     if(!v.colors.length)container.append(el('p','empty-list','暂无颜色'));drawPalette();
   }
@@ -160,9 +163,79 @@
     ['sleeveCm', '袖长 (cm)']
   ];
 
-  function drawSizes() {
-    const sizes = active().sizes ||= [];
-    const container = $('sizes');
+  function colorName(color, index) {
+    return color.name.trim() || `颜色 ${index + 1}`;
+  }
+
+  function colorSizesSection(color, index, open) {
+    const section = el('details', 'size-section');
+    section.dataset.colorId = color.id;
+    section.open = open;
+    const summary = el('summary', 'size-summary');
+    const toolbar = el('div', 'size-toolbar');
+    const add = el('button', 'text-button', '添加尺码');
+    add.type = 'button';
+    const rows = el('div', 'size-rows');
+    const copy = el('button', 'text-button', '复制尺码');
+    copy.type = 'button';
+    const target = el('select', 'size-target');
+    target.setAttribute('aria-label', '复制尺码到');
+    const note = el('p', 'listing-note', '目标颜色已有尺码，复制会覆盖。');
+    note.hidden = true;
+
+    const destinations = () => active().colors.filter(item => item !== color
+      && (target.value === 'all' || target.value === item.id));
+    const updateCopy = () => {
+      const available = active().colors.length > 1 && color.sizes.length > 0;
+      target.dataset.unavailable = String(!available);
+      copy.dataset.unavailable = String(!available || !target.value);
+      note.hidden = !available || !destinations().some(item => item.sizes.length);
+      if (section.isConnected) lockControls();
+    };
+    const refreshTargets = () => {
+      const currentTarget = target.value;
+      target.replaceChildren(new Option('复制到…', ''), new Option('所有其他颜色', 'all'));
+      active().colors.forEach((item, position) => {
+        if (item !== color) target.add(new Option(colorName(item, position), item.id));
+      });
+      target.value = [...target.options].some(option => option.value === currentTarget) ? currentTarget : '';
+    };
+    refreshTargets();
+    target.onfocus = refreshTargets;
+    target.onchange = updateCopy;
+    copy.onclick = () => {
+      const selectedColors = destinations();
+      if (!canEdit || busy || !color.sizes.length || !selectedColors.length) return;
+      selectedColors.forEach(item => {
+        item.sizes = color.sizes.map(size => ({...size, id: uid()}));
+      });
+      changed();
+      drawColors();
+      [...$('colors').querySelectorAll('details')].find(item => item.dataset.colorId === color.id)
+        ?.querySelector('summary')?.focus();
+      toast(`已复制尺码到 ${selectedColors.length} 个颜色`);
+    };
+    add.onclick = () => {
+      if (!canEdit || busy) return;
+      if (color.sizes.length >= 30) { toast('每个颜色最多配置 30 个尺码'); return; }
+      color.sizes.push({id: uid(), name: '', sizeCode: ''});
+      changed();
+      render();
+      rows.lastElementChild.querySelector('input').focus();
+    };
+    const render = () => {
+      summary.textContent = color.sizes.length ? `尺码（${color.sizes.length}）` : '配置尺码';
+      summary.setAttribute('aria-label', `第 ${index + 1} 个颜色的${summary.textContent}`);
+      drawSizes(color.sizes, rows, add, render);
+      updateCopy();
+    };
+    toolbar.append(add, target, copy);
+    section.append(summary, toolbar, note, rows);
+    render();
+    return section;
+  }
+
+  function drawSizes(sizes, container, add, render) {
     container.replaceChildren();
     if (!sizes.length) container.append(el('p', 'empty-list', '暂无尺码'));
     sizes.forEach((size, index) => {
@@ -200,24 +273,14 @@
       remove.onclick = () => {
         sizes.splice(index, 1);
         changed();
-        drawSizes();
-        (container.children[index]?.querySelector('input') || $('add-size')).focus();
+        render();
+        (container.children[index]?.querySelector('input') || add).focus();
       };
       row.append(remove);
       container.append(row);
     });
     lockControls();
   }
-
-  $('add-size').onclick = () => {
-    if (!canEdit || busy) return;
-    const sizes = active().sizes ||= [];
-    if (sizes.length >= 30) { toast('每个款式最多配置 30 个尺码'); return; }
-    sizes.push({id: uid(), name: '', sizeCode: ''});
-    changed();
-    drawSizes();
-    $('sizes').lastElementChild.querySelector('input').focus();
-  };
 
   function profileField(title, input) {
     const label = el('label', 'listing-field', title);
@@ -321,7 +384,7 @@
         heading.textContent = markets[profile.region];
         priceLabel.firstChild.textContent = '售价 · ' + currencies[profile.region];
         categories.hidden = true;
-        setNotice('请核对该站点的售价、类目、品牌和属性。');
+        setNotice('请核对该站点的售价、类目和品牌。');
         changed();
       };
       categories.onchange = () => {
@@ -359,50 +422,7 @@
         profileField('每个 SKU 的库存', inputFor(profile, 'stock', {type:'number', min:'0', max:'99999', step:'1'})),
         categoryRow, profileField('品牌编号（留空为无品牌）', inputFor(profile, 'brandId', {maxLength:19, inputMode:'numeric'})),
         profileField('品牌名称', inputFor(profile, 'brandName', {maxLength:128})));
-      const attributes = el('div', 'listing-attributes');
-      const attributeHeading = el('div', 'field-heading');
-      const addAttribute = el('button', 'text-button', '添加属性');
-      addAttribute.type = 'button';
-      attributeHeading.append(el('strong', '', '类目属性'), addAttribute);
-      attributes.append(attributeHeading, el('p', 'listing-note', '上架时 AI 会补填缺少的必填属性。'));
-      (profile.attributes || []).forEach((attribute, position) => {
-        const row = el('div', 'listing-attribute');
-        const id = inputFor(attribute, 'id', {maxLength:19, inputMode:'numeric'});
-        const value = el('input');
-        value.maxLength = 300;
-        value.value = (attribute.values || []).filter(item => item.id).map(item => item.id).join(',');
-        const custom = el('input');
-        custom.maxLength = 128;
-        custom.value = (attribute.values || []).find(item => !item.id)?.name || '';
-        value.oninput = custom.oninput = () => {
-          const ids = [...new Set(value.value.split(/[,，]/).map(id => id.trim()).filter(Boolean))];
-          attribute.values = ids.length ? ids.map(id => ({id, name:''})) : [{id:'', name:custom.value.trim()}];
-          changed();
-        };
-        const remove = el('button', 'text-button', '删除');
-        remove.type = 'button';
-        remove.setAttribute('aria-label', `删除第 ${position + 1} 项属性`);
-        remove.onclick = () => { profile.attributes.splice(position, 1); changed(); drawListingProfiles(); };
-        row.append(profileField('属性编号', id), profileField('值编号（多项用逗号分隔）', value),
-          profileField('或填自定义值', custom), remove);
-        attributes.append(row);
-      });
-      addAttribute.onclick = () => {
-        const list = profile.attributes ||= [];
-        if (list.length >= 40) { toast('最多配置 40 个类目属性'); return; }
-        list.push({id:'', values:[]});
-        drawListingProfiles();
-        container.querySelector('.ct-listing-attribute:last-child input').focus();
-      };
-      const removeProfile = el('button', 'text-button', '删除此站点');
-      removeProfile.type = 'button';
-      removeProfile.onclick = () => {
-        profiles.splice(profiles.indexOf(profile), 1);
-        changed();
-        drawListingProfiles();
-        container.querySelector('.ct-listing-region').focus();
-      };
-      panel.append(heading, grid, attributes, removeProfile);
+      panel.append(heading, grid);
       container.append(panel);
     }
     lockControls();
@@ -442,13 +462,15 @@
       if (!c.name.trim() || !normalize(c.hex) || !/^[A-Z0-9]{1,16}$/.test(code) || codes.has(code)) return false;
       codes.add(code);
     }
-    const sizeNames = new Set(), sizeCodes = new Set();
-    for (const size of v.sizes || []) {
-      const name = (size.name || '').trim().toUpperCase();
-      const code = (size.sizeCode || '').trim().toUpperCase() || name;
-      if (!name || sizeNames.has(name) || sizeCodes.has(code) || !/^[A-Z0-9]{1,16}$/.test(code)) return false;
-      sizeNames.add(name);
-      sizeCodes.add(code);
+    for (const color of v.colors) {
+      const sizeNames = new Set(), sizeCodes = new Set();
+      for (const size of color.sizes) {
+        const name = (size.name || '').trim().toUpperCase();
+        const code = (size.sizeCode || '').trim().toUpperCase() || name;
+        if (!name || sizeNames.has(name) || sizeCodes.has(code) || !/^[A-Z0-9]{1,16}$/.test(code)) return false;
+        sizeNames.add(name);
+        sizeCodes.add(code);
+      }
     }
     return true;
   }
@@ -489,7 +511,13 @@
   $('save').onclick = () => void saveTemplate(current()).catch(() => {});
   async function loadMore(){
     const page=await transport.list(loaded);total=page.total;loaded+=page.items.length;
-    for(const item of page.items){if(!templates.some(t=>t.id===item.id))templates.push(item);}
+    for (const item of page.items) {
+      if (templates.some(template => template.id === item.id)) continue;
+      for (const style of item.variants) {
+        for (const color of style.colors) color.sizes ??= (style.sizes || []).map(size => ({...size}));
+      }
+      templates.push(item);
+    }
     $('load-more-templates').hidden=loaded>=total;drawList();
   }
   $('load-more-templates').onclick=async()=>{const ticket=generation;setBusy(true);try{await loadMore();}catch(error){if(ticket===generation&&error.name!=='AbortError')toast(error.message);}finally{if(ticket===generation)setBusy(false);}};

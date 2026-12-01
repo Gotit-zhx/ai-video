@@ -9,6 +9,7 @@ import org.springframework.http.CacheControl;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -57,6 +58,12 @@ public class ProductPrintCaptureController {
     public ApiResponse<ProductPrintCaptureService.Lookup> upload(@RequestPart("files") java.util.List<MultipartFile> files,
             @AuthenticationPrincipal PlatformPrincipal user) {
         return ApiResponse.created(service.upload(files, user));
+    }
+
+    @DeleteMapping("/{captureId}/images/{imageId}")
+    public ApiResponse<ProductPrintCaptureService.Lookup> removeImage(@PathVariable String captureId, @PathVariable String imageId,
+            @AuthenticationPrincipal PlatformPrincipal user) {
+        return ApiResponse.ok(service.removeImage(captureId, imageId, user));
     }
 
     @GetMapping("/{captureId}/uploaded-images/{imageId}")

@@ -92,6 +92,11 @@ public class ProductPrintProductionService {
         String style = ProductPublicationSkuNaming.style(variant.styleCode());
         var colors = variant.colors();
         var sizes = ProductCaptureTemplateService.normalizeSizes(variant.sizes(), true);
+        var sizesByColor = new LinkedHashMap<ProductCaptureTemplateService.Color, List<ProductCaptureTemplateService.Size>>();
+        for (var color : colors) {
+            sizesByColor.put(color, color.sizes() == null ? sizes
+                    : ProductCaptureTemplateService.normalizeSizes(color.sizes(), true));
+        }
         var profiles = ProductPrintListingProfile.normalize(variant.listingProfiles());
         boolean templateOnly = settings.templateOnly() || !profiles.isEmpty();
         var sourceDetail = templateOnly ? null : captures.printSourceForProduction(sourceId, user);
@@ -120,7 +125,14 @@ public class ProductPrintProductionService {
         } else {
             description = ProductListingTemplateService.sourceDescription(source, json);
         }
-        int skuCount = templateOnly ? colors.size() * Math.max(sizes.size(), 1) : sourceSkus.size();
+        boolean hasSizes = sizesByColor.values().stream().anyMatch(group -> !group.isEmpty());
+        if (templateOnly && hasSizes) {
+            var unconfigured = sizesByColor.entrySet().stream().filter(entry -> entry.getValue().isEmpty())
+                    .map(entry -> entry.getKey().name()).toList();
+            if (!unconfigured.isEmpty()) throw bad("请在采集模板为这些颜色配置尺码：" + String.join("、", unconfigured));
+        }
+        int skuCount = templateOnly ? sizesByColor.values().stream().mapToInt(group -> Math.max(group.size(), 1)).sum()
+                : sourceSkus.size();
         if (templateOnly && skuCount > 500) throw bad("颜色与尺码组合不能超过 500 个 SKU");
         String title = templateOnly
                 ? (primary.title().isBlank() ? template.name() : primary.title()) : source.getTitle();
@@ -155,9 +167,8 @@ public class ProductPrintProductionService {
         normalized.put("imageCompleteness", Map.of("complete", true, "expectedCount", 1, "capturedCount", 1,
                 "requiredSkuImageCount", 1, "coveredSkuImageCount", 1, "issues", List.of()));
         if (templateOnly) normalized.put("skuCompleteness", Map.of("complete", true, "hasVariants", true,
-                "expectedCount", skuCount, "capturedCount", skuCount, "variantDimensionCount", sizes.isEmpty() ? 1 : 2));
-        var measurements = sizes.stream().map(ProductPrintProductionService::measurementLine)
-                .filter(line -> !line.isEmpty()).toList();
+                "expectedCount", skuCount, "capturedCount", skuCount, "variantDimensionCount", hasSizes ? 2 : 1));
+        var measurements = measurementLines(sizesByColor);
         var pattern = naming.printCompositionCode(org, settings.resultId(), compositionHash);
         String skuStyle = style.isEmpty() ? pattern.style() : style;
         var attributes = sourceSkus.stream()
@@ -194,7 +205,7 @@ public class ProductPrintProductionService {
         main.processed(url);
         imageMapper.insert(main);
         if (templateOnly) {
-            insertTemplateSkus(draft, colors, sizes, primary, skuStyle, pattern.suffix(), originalUrl);
+            insertTemplateSkus(draft, sizesByColor, primary, skuStyle, pattern.suffix(), originalUrl);
             return new Draft(draft.getId(), draft.getTitle(), draft.getStatus(), url, skuCount);
         }
         var used = new HashSet<String>();
@@ -224,13 +235,16 @@ public class ProductPrintProductionService {
         return new Draft(draft.getId(), draft.getTitle(), draft.getStatus(), url, skuCount);
     }
 
-    private void insertTemplateSkus(ProductCapture draft, List<ProductCaptureTemplateService.Color> colors,
-                                    List<ProductCaptureTemplateService.Size> sizes, ProductPrintListingProfile profile,
+    private void insertTemplateSkus(ProductCapture draft,
+                                    Map<ProductCaptureTemplateService.Color, List<ProductCaptureTemplateService.Size>> sizesByColor,
+                                    ProductPrintListingProfile profile,
                                     String style, String suffix, String imageUrl) {
-        var choices = sizes.isEmpty() ? java.util.Collections.<ProductCaptureTemplateService.Size>singletonList(null) : sizes;
         var used = new HashSet<String>();
         int index = 0;
-        for (var color : colors) {
+        for (var entry : sizesByColor.entrySet()) {
+            var color = entry.getKey();
+            var sizes = entry.getValue();
+            var choices = sizes.isEmpty() ? java.util.Collections.<ProductCaptureTemplateService.Size>singletonList(null) : sizes;
             for (var size : choices) {
                 var attributes = new LinkedHashMap<String, Object>();
                 attributes.put("Color", color.name());
@@ -248,6 +262,17 @@ public class ProductPrintProductionService {
                         json.writeValueAsString(attributes), "{}", index++));
             }
         }
+    }
+
+    private static List<String> measurementLines(
+            Map<ProductCaptureTemplateService.Color, List<ProductCaptureTemplateService.Size>> sizesByColor) {
+        var linesByColor = new LinkedHashMap<String, List<String>>();
+        sizesByColor.forEach((color, sizes) -> linesByColor.put(color.name(), sizes.stream()
+                .map(ProductPrintProductionService::measurementLine).filter(line -> !line.isEmpty()).toList()));
+        if (linesByColor.isEmpty()) return List.of();
+        if (linesByColor.values().stream().distinct().count() == 1) return linesByColor.firstEntry().getValue();
+        return linesByColor.entrySet().stream().flatMap(entry -> entry.getValue().stream()
+                .map(line -> entry.getKey() + " · " + line)).toList();
     }
 
     private static String measurementLine(ProductCaptureTemplateService.Size size) {

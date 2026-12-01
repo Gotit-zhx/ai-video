@@ -222,8 +222,9 @@ class ProductCaptureServiceTest {
     }
 
     @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(strings = {"SHOPEE", "UPLOAD"})
-    void v2ImageOnlySourcesCreateTheSameTemplateSkus(String platform) throws Exception {
+    @org.junit.jupiter.params.provider.CsvSource({"SHOPEE,legacy,6", "UPLOAD,legacy,6",
+            "UPLOAD,different,5", "UPLOAD,one-each,5", "UPLOAD,all,30"})
+    void v2ImageOnlySourcesCreateTheConfiguredColorSizeSkus(String platform, String scenario, int count) throws Exception {
         var json = new ObjectMapper();
         var print = mock(ProductPrintCaptureService.class);
         var templates = mock(ProductCaptureTemplateService.class);
@@ -239,11 +240,21 @@ class ProductCaptureServiceTest {
         when(captureMapper.selectOne(any())).thenReturn(source, (ProductCapture) null);
         when(print.results(source.getId(), user)).thenReturn(List.of(
                 new CommerceSampleService.CaptureResult("photo", "artwork", "READY", "/artwork.png", "", false)));
-        var colors = List.of(new ProductCaptureTemplateService.Color("white", "White", "#FFFFFF", "WH"),
-                new ProductCaptureTemplateService.Color("black", "Black", "#111111", "BK"));
-        var sizes = List.of("S", "M", "L").stream()
-                .map(size -> new ProductCaptureTemplateService.Size(java.util.UUID.randomUUID().toString(),
-                        size, size, null, null, null, null)).toList();
+        boolean allColors = "all".equals(scenario);
+        boolean oneEach = "one-each".equals(scenario);
+        var names = allColors ? List.of("S", "M", "L", "XL", "2XL", "3XL")
+                : oneEach ? List.of("S") : List.of("S", "M", "L");
+        var sizes = names.stream().map(size -> new ProductCaptureTemplateService.Size(java.util.UUID.randomUUID().toString(),
+                size, size, BigDecimal.TEN, null, null, null)).toList();
+        var colors = new java.util.ArrayList<ProductCaptureTemplateService.Color>();
+        colors.add(new ProductCaptureTemplateService.Color("white", "White", "#FFFFFF", "WH", allColors ? sizes : null));
+        colors.add(new ProductCaptureTemplateService.Color("black", "Black", "#111111", "BK",
+                "different".equals(scenario) ? sizes.subList(1, 3) : allColors ? sizes : null));
+        if (allColors || oneEach) {
+            colors.add(new ProductCaptureTemplateService.Color("gray", "Gray", "#777777", "GY", sizes));
+            colors.add(new ProductCaptureTemplateService.Color("red", "Red", "#AA1111", "RD", sizes));
+            colors.add(new ProductCaptureTemplateService.Color("brown", "Brown", "#663B24", "BR", sizes));
+        }
         var profile = new ProductPrintListingProfile("SHOPEE", "PH", "Template title", BigDecimal.valueOf(299),
                 0, "82", "", "", List.of());
         var variant = new ProductCaptureTemplateService.VariantView("variant", "Shirt", "base", "/base.png",
@@ -267,22 +278,39 @@ class ProductCaptureServiceTest {
         var skus = ArgumentCaptor.forClass(ProductCaptureSku.class);
         var gallery = ArgumentCaptor.forClass(ProductCaptureImage.class);
         verify(captureMapper).insert(saved.capture());
-        verify(skuMapper, times(6)).insert(skus.capture());
+        verify(skuMapper, times(count)).insert(skus.capture());
         verify(imageMapper).insert(gallery.capture());
-        assertEquals(6, draft.skuCount());
+        assertEquals(count, draft.skuCount());
         assertEquals("Template title", draft.title());
         assertEquals("Saved template details", saved.getValue().getDescription());
         assertEquals("PHP", saved.getValue().getCurrency());
         assertFalse(saved.getValue().getNormalizedData().contains("Original"));
-        assertEquals(List.of("A01-WH-S-8F3A6C2D", "A01-WH-M-8F3A6C2D", "A01-WH-L-8F3A6C2D",
-                        "A01-BK-S-8F3A6C2D", "A01-BK-M-8F3A6C2D", "A01-BK-L-8F3A6C2D"),
-                skus.getAllValues().stream().map(ProductCaptureSku::getSellerSku).toList());
+        var generated = skus.getAllValues().stream().map(ProductCaptureSku::getSellerSku).toList();
+        assertEquals(count, generated.stream().distinct().count());
+        if (oneEach) {
+            assertEquals(List.of("A01-WH-S-8F3A6C2D", "A01-BK-S-8F3A6C2D", "A01-GY-S-8F3A6C2D",
+                    "A01-RD-S-8F3A6C2D", "A01-BR-S-8F3A6C2D"), generated);
+        } else {
+            assertTrue(generated.containsAll(List.of("A01-WH-S-8F3A6C2D", "A01-WH-M-8F3A6C2D", "A01-WH-L-8F3A6C2D",
+                    "A01-BK-M-8F3A6C2D", "A01-BK-L-8F3A6C2D")));
+            assertEquals(!"different".equals(scenario), generated.contains("A01-BK-S-8F3A6C2D"));
+        }
+        if (allColors) assertTrue(generated.contains("A01-BR-3XL-8F3A6C2D"));
+        var measurements = ProductPrintProductionService.sizeMeasurements(saved.getValue(), json);
+        assertEquals("different".equals(scenario) ? 5 : names.size(), measurements.size());
+        if ("different".equals(scenario)) {
+            assertTrue(measurements.contains("White · S  Chest 10 cm"));
+            assertFalse(measurements.contains("Black · S  Chest 10 cm"));
+        }
         assertTrue(skus.getAllValues().stream().allMatch(sku -> draft.id().equals(sku.getCaptureId()) && sku.getStock() == 0));
         assertEquals(List.of(), service.approvalMissingFields(saved.getValue(), skus.getAllValues(), List.of(gallery.getValue())));
         var detail = new ProductCaptureService.CaptureDetail(saved.getValue(), skus.getAllValues(),
                 List.of(gallery.getValue()), List.of(), Map.of(), Map.of());
         var plan = ProductPrintImagePlan.create(detail, Map.of(), variant, "", json);
-        assertEquals(List.of(0, 3, 3), plan.slots().stream().map(slot -> slot.variants().size()).toList());
+        assertEquals(allColors ? List.of(0, 6, 6, 6, 6, 6)
+                : oneEach ? List.of(0, 1, 1, 1, 1, 1)
+                : "different".equals(scenario) ? List.of(0, 3, 2) : List.of(0, 3, 3),
+                plan.slots().stream().map(slot -> slot.variants().size()).toList());
     }
 
     @Test

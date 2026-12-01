@@ -53,6 +53,12 @@ public class ProductPrintCaptureService {
         return lookupView(captures.getPrintSource(id, user));
     }
 
+    public Lookup removeImage(String captureId, String imageId, PlatformPrincipal user) {
+        requireEdit(user);
+        captures.removePrintSourceImage(captureId, imageId, user);
+        return fromCapture(captureId, user);
+    }
+
     private Lookup lookupView(ProductCaptureService.PrintSource source) {
         var images = source.images().stream().map(image -> displayImage(source, image)).filter(Objects::nonNull).toList();
         return new Lookup(source.capture().getId(), source.capture().getSourceUrl(), source.capture().getTitle(), images);
@@ -139,7 +145,7 @@ public class ProductPrintCaptureService {
     }
 
     private Image displayImage(ProductCaptureService.PrintSource source, ProductCaptureImage image) {
-        if ("SIZE_CHART".equals(image.getRoleName())) return null;
+        if ("SIZE_CHART".equals(image.getRoleName()) || captures.printSourceImageHidden(image)) return null;
         if (uploaded(source)) return new Image(image.getId(), "/api/v1/product-print-capture/"
                 + source.capture().getId() + "/uploaded-images/" + image.getId());
         try {

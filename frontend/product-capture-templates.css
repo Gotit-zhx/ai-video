@@ -70,7 +70,7 @@
 #capture-template-workspace .ct-color-labels,#capture-template-workspace .ct-color-row{display:grid;grid-template-columns:26px minmax(55px,1fr) minmax(50px,.8fr) minmax(80px,1.1fr) 26px 20px;align-items:center;gap:6px}
 #capture-template-workspace .ct-color-labels{margin:14px 0 8px;color:var(--muted);font-size:12px}
 #capture-template-workspace .ct-color-labels>span:first-child{grid-column:2}
-#capture-template-workspace .ct-colors{display:grid;gap:9px}
+#capture-template-workspace .ct-colors{display:grid;row-gap:6px}
 #capture-template-workspace .ct-color-row input{font-size:12px;padding:8px 7px}
 #capture-template-workspace .ct-color-row input[type=color]{appearance:none;width:26px;height:26px;padding:0;border:1px solid var(--line);border-radius:50%;overflow:hidden;cursor:pointer}
 #capture-template-workspace input[type=color]::-webkit-color-swatch-wrapper{padding:0}
@@ -84,7 +84,14 @@
 #capture-template-workspace .ct-palette-summary>span{color:var(--muted);font-size:12px}
 #capture-template-workspace .ct-palette-summary>div{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
 #capture-template-workspace .ct-palette-chip{width:22px;height:22px;border-radius:50%;border:1px solid #8885}
-#capture-template-workspace .ct-size-section { border-top: 1px solid var(--line); margin-top: 24px; padding: 20px 0 10px; container-type: inline-size; }
+#capture-template-workspace .ct-size-section { border-bottom: 1px solid var(--line); padding: 0 0 8px; margin-bottom: 4px; container-type: inline-size; }
+#capture-template-workspace .ct-size-summary { cursor: pointer; color: var(--muted); font-size: 13px; padding: 6px 0; }
+#capture-template-workspace .ct-size-summary:hover, #capture-template-workspace .ct-size-section[open] > summary { color: var(--ink); }
+#capture-template-workspace .ct-size-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 6px 0 0; }
+#capture-template-workspace .ct-size-target { width: auto; min-width: 0; max-width: 100%; }
+#capture-template-workspace .ct-size-toolbar > button { white-space: nowrap; }
+#capture-template-workspace .ct-size-section .ct-empty-list { margin: 0; padding: 10px 0; }
+#capture-template-workspace .ct-size-section .ct-listing-note { margin: 4px 0; }
 #capture-template-workspace .ct-size-row {
   display: grid; grid-template-columns: repeat(2, minmax(100px, 1.3fr)) repeat(4, minmax(70px, 1fr)) 30px;
   align-items: end; gap: 8px; margin-top: 12px;
@@ -113,14 +120,10 @@
 #capture-template-workspace .ct-listing-category { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; }
 #capture-template-workspace .ct-listing-category :is(select, .ct-listing-note) { grid-column: 1 / -1; }
 #capture-template-workspace .ct-listing-note { margin: 0; color: var(--muted); font-size: 12px; }
-#capture-template-workspace .ct-listing-attributes { padding: 12px 0; }
-#capture-template-workspace .ct-listing-attribute { display: grid; gap: 8px; grid-template-columns: repeat(3, minmax(0, 1fr)) auto; align-items: end; margin-top: 10px; }
 @container (max-width: 520px) {
   #capture-template-workspace .ct-listing-grid,
-  #capture-template-workspace .ct-listing-category,
-  #capture-template-workspace .ct-listing-attribute { grid-template-columns: minmax(0, 1fr); }
-  #capture-template-workspace .ct-listing-category button,
-  #capture-template-workspace .ct-listing-attribute button { justify-self: start; }
+  #capture-template-workspace .ct-listing-category { grid-template-columns: minmax(0, 1fr); }
+  #capture-template-workspace .ct-listing-category button { justify-self: start; }
 }
 #capture-template-workspace #ct-toast{margin:12px 0;padding:10px 0;color:var(--ink);font-size:13px;line-height:1.6}
 @media(max-width:1100px){#capture-templates-heading{padding:18px 18px 0}#capture-template-workspace{padding:0 18px 18px}#capture-template-workspace .ct-workspace{grid-template-columns:170px minmax(0,1fr)}#capture-template-workspace .ct-editor{padding:18px 18px 0}#capture-template-workspace .ct-variant-editor{grid-template-columns:1fr;gap:22px}#capture-template-workspace .ct-image-preview{height:300px}}

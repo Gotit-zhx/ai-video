@@ -2,6 +2,7 @@ package com.yingdao.aicommerce.product.application;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.yingdao.aicommerce.auth.PlatformPrincipal;
@@ -571,6 +572,23 @@ public class ProductCaptureService {
         return new PrintSource(capture, images(capture));
     }
 
+    @Transactional
+    public void removePrintSourceImage(String captureId, String imageId, PlatformPrincipal principal) {
+        ProductCaptureTemplateService.access(principal, true);
+        var capture = verifyPrintSource(captureId, principal);
+        int updated = imageMapper.update(null, new LambdaUpdateWrapper<ProductCaptureImage>()
+                .setSql("source_json = JSON_SET(source_json, '$.printHidden', CAST('true' AS JSON))")
+                .eq(ProductCaptureImage::getOrganizationId, capture.getOrganizationId())
+                .eq(ProductCaptureImage::getCaptureId, capture.getId())
+                .eq(ProductCaptureImage::getId, imageId)
+                .and(image -> image.isNull(ProductCaptureImage::getRoleName)
+                        .or().ne(ProductCaptureImage::getRoleName, "SIZE_CHART")));
+        if (updated == 0 && images(capture).stream().noneMatch(image ->
+                image.getId().equals(imageId) && printSourceImageHidden(image))) {
+            throw new BusinessException(HttpStatus.NOT_FOUND, "找不到所选商品图片");
+        }
+    }
+
     private ProductCapture verifyPrintSource(String id, PlatformPrincipal principal) {
         ProductCapture capture = requireCapture(id, principal.organizationId());
         if (CommerceModule.PRINT_SOURCE.equals(capture.getDataModule())) return capture;
@@ -580,6 +598,11 @@ public class ProductCaptureService {
             throw new BusinessException(HttpStatus.NOT_FOUND, "找不到该采集商品");
         }
         return capture;
+    }
+
+    boolean printSourceImageHidden(ProductCaptureImage image) {
+        return objectMapper.readTree(Objects.toString(image.getSourceJson(), "{}"))
+                .path("printHidden").asBoolean(false);
     }
 
     public record PrintSource(ProductCapture capture, List<ProductCaptureImage> images) {}
