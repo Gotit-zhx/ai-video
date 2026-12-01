@@ -27,7 +27,6 @@
   let base = null;
   let templates = [];
   let busy = false;
-  let uploadPending = null;
   let handoffId = null;
   let recent = [];
   let loadingRecent = false;
@@ -52,8 +51,10 @@
       input.checked = selectedIds.has(input.value) || Boolean(saved && saved.id === activeResult);
       input.closest('label').toggleAttribute('data-extracted', Boolean(saved));
     });
-    get('recent').querySelectorAll('button').forEach(button => { button.disabled = busy || Boolean(uploadPending); });
-    get('upload').disabled = busy || uploadPending;
+    get('recent').querySelectorAll('button').forEach(button => { button.disabled = busy; });
+    get('upload').disabled = busy || Boolean(preparation);
+    get('produce').disabled = busy || Boolean(preparation) || templatesLoading
+      || canvas.hidden || canvas.dataset.preview !== 'composition';
     get('refresh-results').disabled = busy || !capture;
     get('confirm-model').disabled = busy || !count || !historyReady;
     get('extract').disabled = busy || !count || !historyReady || !get('confirm-model').checked;
@@ -594,6 +595,7 @@
   async function loadTemplates() {
     if (templatesLoading) return;
     templatesLoading = true;
+    updateActions();
     const source = capture;
     const select = get('style');
     get('style-controls').hidden = false;
@@ -609,16 +611,19 @@
       const previewable = new Map();
       const current = new Map(editable.map(item => [item.id, item]));
       for (const item of [...ready, ...editable]) {
-        const variant = item.variants?.[0];
+        const editableItem = current.get(item.id);
+        const latest = editableItem && (editableItem.version ?? 0) >= (item.version ?? 0) ? editableItem : item;
+        const preview = latest.draft ? item : latest;
+        const variant = preview.variants?.[0];
         if (!previewable.has(item.id) && imageUrl(variant?.image, true)) {
-          const latest = current.get(item.id) || item;
-          previewable.set(item.id, {...item, version: latest.version,
+          previewable.set(item.id, {...preview, version: latest.version,
             variants: [{...variant, colors: latest.variants?.[0]?.colors || [],
               sizes: latest.variants?.[0]?.sizes || []}]});
         }
       }
-      templates = [...previewable.values()];
       const previous = select.value;
+      const previousImage = templates.find(item => item.id === previous)?.variants[0].image;
+      templates = [...previewable.values()];
       select.replaceChildren(new Option('选择款式', ''));
       for (const item of templates) {
         const variant = item.variants[0];
@@ -626,20 +631,25 @@
         const label = item.name || variant.name || '未命名款式';
         select.add(new Option(`${label}${code}${item.draft ? ' · 草稿' : ''}`, item.id));
       }
-      if (previewable.has(previous)) select.value = previous;
-      else if (previous) {
-        imageRevision++;
-        base = null;
-        showArtworkPreview();
-      }
+      const selected = previewable.get(previous)?.variants[0];
+      if (selected) select.value = previous;
       get('template-link').hidden = Boolean(templates.length);
       status('template-state', templates.length ? '' : '上传款式底图后即可套版。');
+      if (previous && selected?.image !== previousImage) {
+        if (selected) await loadStyleBase(selected, false);
+        else {
+          imageRevision++;
+          base = null;
+          showArtworkPreview();
+        }
+      }
     } catch {
       if (source === capture) status('template-state', '款式读取失败，重新打开此页后再试。', true);
     } finally {
       if (source === capture) {
         select.disabled = !templates.length;
         templatesLoading = false;
+        updateActions();
       }
     }
   }
@@ -750,16 +760,15 @@
     status('preview-state');
     canvas.hidden = false;
     printBox.hidden = get('adjust-hint').hidden = false;
-    get('produce').disabled = Boolean(preparation);
+    updateActions();
     status('production-status');
     get('arrange').disabled = false;
     get('monitor-layout').textContent = '可排版';
     get('download').disabled = false;
   }
 
-  get('style').addEventListener('change', async event => {
+  async function loadStyleBase(style, resetPosition) {
     const run = ++imageRevision;
-    const style = templates.find(item => item.id === event.target.value)?.variants[0];
     base = null;
     showArtworkPreview();
     status('template-state', style ? '正在加载款式底图…' : '');
@@ -769,11 +778,16 @@
       if (run !== imageRevision) return;
       base = image;
       status('template-state');
-      updatePosition(true);
+      if (resetPosition) updatePosition(true);
       showComposition();
     } catch {
       if (run === imageRevision) status('template-state', '款式底图读取失败，请重新选择款式。', true);
     }
+  }
+
+  get('style').addEventListener('change', event => {
+    const style = templates.find(item => item.id === event.target.value)?.variants[0];
+    void loadStyleBase(style, true);
   });
 
   for (const name of ['recent-toggle', 'current-capture']) {
@@ -785,7 +799,7 @@
   get('upload-files').addEventListener('change', async event => {
     const files = Array.from(event.target.files);
     event.target.value = '';
-    if (!files.length || busy || uploadPending) return;
+    if (!files.length || busy || preparation) return;
     if (files.length > 10 || files.some(file => !['image/png', 'image/jpeg', 'image/webp'].includes(file.type)
         || file.size > 8 * 1024 * 1024)) {
       status('upload-status', '一次最多上传 10 张，每张最大 8 MB，支持 PNG、JPG 和 WebP。', true);
@@ -794,18 +808,20 @@
     const run = revision;
     const body = new FormData();
     for (const file of files) body.append('files', file);
-    const upload = uploadPending = Symbol();
-    updateActions();
+    busy = true;
+    renderResults(); updateActions();
     status('upload-status', '正在上传图片…');
     try {
       const uploaded = await request(endpoint + '/uploads', {method: 'POST', body});
-      if (run !== revision || location.hash.split('?')[0] !== '#' + route) return;
+      if (run !== revision) return;
+      status('upload-status');
+      if (location.hash.split('?')[0] !== '#' + route) return;
       const id = uploaded.captureId;
       if (!/^[a-f0-9-]{36}$/i.test(id)) throw new Error('没有收到上传记录，请重试。');
-      status('upload-status');
       handoffId = id;
       history.replaceState(history.state, '', `#${route}?capture=${encodeURIComponent(id)}`);
       setCaptureExpanded(true);
+      busy = false;
       await readSource(id);
       if (capture?.captureId === id) {
         for (const photo of capture.images) if (selectable(photo.id)) selectedIds.add(photo.id);
@@ -816,9 +832,9 @@
     } catch (error) {
       if (run === revision) status('upload-status', error.message || '图片上传失败，请重试。', true);
     } finally {
-      if (uploadPending === upload) {
-        uploadPending = null;
-        updateActions();
+      if (run === revision) {
+        busy = false;
+        renderResults(); updateActions();
       }
     }
   });
@@ -843,7 +859,7 @@
   for (const name of Object.keys(positionDefaults)) get(name).addEventListener('input', () => updatePosition());
   get('reset-position').addEventListener('click', () => updatePosition(true));
   get('produce').addEventListener('click', async () => {
-    if (preparation || !capture || !activeResult || !print || !base || canvas.hidden || canvas.dataset.preview !== 'composition'
+    if (preparation || busy || templatesLoading || !capture || !activeResult || !print || !base || canvas.hidden || canvas.dataset.preview !== 'composition'
         || !hasAnyPermission('product:publish')) return;
     const template = templates.find(item => item.id === get('style').value);
     if (!template) return;
@@ -854,8 +870,8 @@
       && get('style').value === pending.templateId && location.hash.split('?')[0] === '#product-print-capture'
       && print === pending.print && base === pending.base && !canvas.hidden && canvas.dataset.preview === 'composition';
     preparation = pending;
-    get('produce').disabled = true;
-    status('production-status', '正在读取采集规格…');
+    updateActions();
+    status('production-status', '正在读取模板上架资料…');
     try {
       const png = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
       if (!current()) return;
@@ -878,7 +894,7 @@
     } finally {
       if (preparation === pending) {
         preparation = null;
-        get('produce').disabled = canvas.dataset.preview !== 'composition';
+        updateActions();
       }
     }
   });
@@ -942,7 +958,6 @@
     get('search').value = '';
     status('recent-status');
     busy = false;
-    uploadPending = null;
     status('upload-status');
     status('source-status');
     clearSource();

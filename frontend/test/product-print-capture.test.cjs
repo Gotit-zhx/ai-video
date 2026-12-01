@@ -404,3 +404,69 @@ test('image upload reopens the same extraction workspace and waits for paid conf
   await app.extract();
   assert.deepEqual(app.submissions.map(item => item.imageId), ['a', 'b', 'c']);
 });
+
+test('uploading files reserves the workspace until the new capture is loaded', async t => {
+  const app = await workspace(t, () => assert.fail('old capture must not start another extraction'), [result('a')]);
+  await app.chooseStyle();
+  const {window, get} = app;
+  app.sourceImages()[1].click();
+  get('confirm-model').click();
+  const originalApi = window.api;
+  let finishUpload;
+  window.api = (path, options) => path === endpoint + '/uploads'
+    ? new Promise(resolve => { finishUpload = () => resolve({success: true, data: {captureId: otherCaptureId}}); })
+    : originalApi(path, options);
+  const input = get('upload-files');
+  Object.defineProperty(input, 'files', {value: [new window.File(['image'], 'new.png', {type: 'image/png'})]});
+  input.dispatchEvent(new window.Event('change'));
+  assert.equal(get('extract').disabled, true);
+  assert.equal(get('produce').disabled, true);
+  get('extract').click();
+  get('produce').click();
+  finishUpload();
+  await flush();
+  assert.equal(get('current-capture-title').textContent, '新款');
+  assert.equal(get('upload').disabled, false);
+  assert.equal(get('confirm-model').checked, false);
+  assert.equal(app.submissions.length, 0);
+  assert.equal(app.drafts.length, 0);
+  assert.ok(window.location.hash.endsWith(otherCaptureId));
+});
+
+test('returning after replacing the template base image recomposes before allowing a new draft', async t => {
+  const initial = {...shortSleeve, version: 1};
+  const styles = {ready: [initial], editable: [initial]};
+  const app = await workspace(t, result, [result('a')], styles);
+  await app.chooseStyle();
+  const {get, window} = app;
+  get('x').value = '58';
+  get('x').dispatchEvent(new window.Event('input'));
+  const replacement = {...shortSleeve, version: 2, variants: [{styleCode: 'A01', image: '/new-base.png'}]};
+  // The complete template can be saved between the two reads.
+  styles.editable = [replacement];
+  let finishDecode;
+  window.Image.prototype.decode = function () {
+    assert.ok(this.src.endsWith('/new-base.png'));
+    return new Promise(resolve => { finishDecode = resolve; });
+  };
+  window.dispatchEvent(new window.CustomEvent('heyi:commerce-section-entered', {detail: {route: 'product-print-capture'}}));
+  await flush();
+  assert.equal(get('produce').disabled, true);
+  get('produce').click();
+  assert.equal(app.drafts.length, 0);
+  assert.equal(get('style').value, 'style');
+  finishDecode();
+  await flush();
+  assert.equal(get('produce').disabled, false);
+  assert.equal(get('canvas').dataset.preview, 'composition');
+  assert.equal(get('x').value, '58');
+  get('produce').click();
+  await flush();
+  assert.equal(app.drafts.length, 1);
+  const settings = await new Promise(resolve => {
+    const reader = new window.FileReader();
+    reader.onload = () => resolve(JSON.parse(reader.result));
+    reader.readAsText(app.drafts[0].get('settings'));
+  });
+  assert.equal(settings.templateVersion, 2);
+});
