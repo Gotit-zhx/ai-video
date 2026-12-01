@@ -72,7 +72,7 @@ public class ProductCaptureController {
     public ApiResponse<PrintSourceReceipt> importPrintSource(@RequestBody PrintSourceRequest request,
             @AuthenticationPrincipal PlatformPrincipal principal) {
         return ApiResponse.created(new PrintSourceReceipt(
-                service.importPrintSource(request.sourceUrl(), request.title(), request.images(), request.product(), principal)));
+                service.importPrintImages(request.sourceUrl(), request.title(), request.images(), request.product(), principal)));
     }
 
     @GetMapping("/{id}")

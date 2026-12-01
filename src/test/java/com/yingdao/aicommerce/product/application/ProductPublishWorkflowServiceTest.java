@@ -262,6 +262,55 @@ class ProductPublishWorkflowServiceTest {
     }
 
     @Test
+    void v2UsesTheSelectedMarketOfferAndKeepsItOnReplay() {
+        var json = new ObjectMapper();
+        var ph = new ProductPrintListingProfile("SHOPEE", "PH", "Philippines title", BigDecimal.valueOf(299),
+                8, "123", "", "", List.of());
+        var my = new ProductPrintListingProfile("SHOPEE", "MY", "Malaysia title", new BigDecimal("19.50"),
+                0, "456", "", "", List.of());
+        var draft = new ProductCapture("org-a", "user-1", "print-production-test", "fingerprint", "UPLOAD",
+                "urn:heyi:print-upload:hash", null, "photo", ph.title(), "Description",
+                ph.categoryId(), "", "PHP", ph.price(), ph.price(), "{}",
+                json.writeValueAsString(Map.of("printProductionTemplateId", "template",
+                        ProductPrintListingProfile.PROFILES, List.of(ph, my))));
+        draft.imagesReady();
+        var sku = new ProductCaptureSku("org-a", draft.getId(), "black-xl", null, "A01-BK-XL-AB12CD34",
+                "Black XL", ph.price(), ph.price(), ph.stock(), null, null, "{\"Color\":\"Black\",\"Size\":\"XL\"}", "{}", 0);
+        when(captureService.get(draft.getId(), principal)).thenReturn(new ProductCaptureService.CaptureDetail(
+                draft, List.of(sku), List.of(), List.of(), Map.of(), Map.of()));
+        var shop = mock(Shop.class);
+        when(shop.getStatus()).thenReturn("ACTIVE");
+        when(shop.getRegion()).thenReturn("MY");
+        when(shopMapper.selectOne(any())).thenReturn(shop);
+        var settings = mock(ProductListingTemplateService.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "listingTemplates", settings);
+        when(settings.snapshot("org-a", "SHOPEE", draft)).thenReturn(Map.of("captureTemplateId", "template"));
+
+        var request = Map.<String,Object>of("confirmed",true,"shopId","shop-1","destinationPlatform","SHOPEE",
+                "printDirectListing",true,"categoryId","999","autoConvertPrice",true,"publishStock",888);
+        service.create(draft.getId(), request, "market-offer-replay", principal);
+        var inserted = ArgumentCaptor.forClass(ProductPublishWorkflow.class);
+        verify(workflowMapper).insert(inserted.capture());
+        var body = service.request(inserted.getValue());
+        assertEquals("456", body.get("categoryId"));
+        assertEquals(0, body.get("publishStock"));
+        assertEquals(Map.of("black-xl", 0), body.get("skuStocks"));
+        assertFalse(body.containsKey("autoConvertPrice"));
+        var selected = ProductPrintListingProfile.selected(body, json);
+        assertEquals("Malaysia title", selected.title());
+        assertEquals("MYR", selected.currency());
+        assertEquals(0, selected.price().compareTo(my.price()));
+        var outgoing = ProductPrintListingProfile.applyOffer(List.of(sku), body, json).getFirst();
+        assertEquals(0, outgoing.getPrice().compareTo(my.price()));
+        assertEquals(0, outgoing.getStock());
+        assertEquals(sku.getSellerSku(), outgoing.getSellerSku());
+
+        when(workflowMapper.findByIdempotency("org-a", "market-offer-replay")).thenReturn(inserted.getValue());
+        when(shop.getRegion()).thenReturn("PH");
+        assertFalse(service.create(draft.getId(), request, "market-offer-replay", principal).created());
+    }
+
+    @Test
     void equivalentPendingTargetIsReusedWhenClientRegeneratesIdempotencyKey() {
         Map<String, Object> request = Map.of(
                 "confirmed", true, "destinationPlatform", "SHOPEE", "shopId", "shop-1",

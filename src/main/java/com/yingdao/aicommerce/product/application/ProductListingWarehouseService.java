@@ -24,7 +24,7 @@ public class ProductListingWarehouseService {
     public Config config(String org,String shopId,String module){
         return config(org,shopId,module,"");
     }
-    private Config config(String org,String shopId,String module,String captureTemplateId){
+    Config config(String org,String shopId,String module,String captureTemplateId){
         String query="SELECT warehouse_id,version FROM product_listing_warehouses WHERE organization_id=? AND shop_id=? AND data_module=?";
         RowMapper<Config> mapper=(rs,n)->new Config(rs.getString(1),rs.getLong(2));
         String validated=CommerceModule.validate(module);

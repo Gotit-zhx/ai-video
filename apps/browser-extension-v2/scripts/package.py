@@ -12,8 +12,8 @@ prefix = 'hoyee-print-collector-v2/'
 
 def package(output):
     manifest = json.loads((legacy / 'manifest.json').read_text())
-    manifest.update(name=name, short_name=name, version='2.0.2',
-                    description='从 Shopee 和 TikTok Shop 商品页采集图片、规格及售价并打开赫逸印花套版。')
+    manifest.update(name=name, short_name=name, version='2.0.3',
+                    description='从 Shopee 和 TikTok Shop 商品页采集 SKU 图片并打开赫逸印花套版。')
     manifest['action']['default_title'] = name
     for entry in manifest['content_scripts']:
         entry['js'] = ['src/content/capture-print.js' if path == 'src/content/inject.js' else path for path in entry['js']]
@@ -36,7 +36,7 @@ def package(output):
                     .replace('现在可以在 Shopee 或 TikTok Shop 商品详情和商品卡片上点击“一键采集”。发布仍需回到平台确认。',
                              '在 Shopee 或 TikTok Shop 商品详情页点击“采集印花图 v2.0”。')
                     .replace('/downloads/hoyee-assistant-latest.zip', '/assets/hoyee-print-collector-v2.zip')
-                    .replace('采集公开商品字段 · 不自动发布', '采集商品图').encode())
+                    .replace('采集公开商品字段 · 不自动发布', '采集 SKU 图片').encode())
     if not refs <= files.keys():
         raise RuntimeError(f'Missing manifest resources: {sorted(refs-files.keys())}')
     files['manifest.json'] = (json.dumps(manifest, ensure_ascii=False, indent=2) + '\n').encode()

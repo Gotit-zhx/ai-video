@@ -27,6 +27,7 @@
   let base = null;
   let templates = [];
   let busy = false;
+  let uploadPending = null;
   let handoffId = null;
   let recent = [];
   let loadingRecent = false;
@@ -51,7 +52,8 @@
       input.checked = selectedIds.has(input.value) || Boolean(saved && saved.id === activeResult);
       input.closest('label').toggleAttribute('data-extracted', Boolean(saved));
     });
-    get('recent').querySelectorAll('button').forEach(button => { button.disabled = busy; });
+    get('recent').querySelectorAll('button').forEach(button => { button.disabled = busy || Boolean(uploadPending); });
+    get('upload').disabled = busy || uploadPending;
     get('refresh-results').disabled = busy || !capture;
     get('confirm-model').disabled = busy || !count || !historyReady;
     get('extract').disabled = busy || !count || !historyReady || !get('confirm-model').checked;
@@ -104,9 +106,13 @@
     const summary = recent.find(item => item.id === capture?.captureId);
     const platform = get('current-capture-platform');
     get('current-capture-title').textContent = capture ? capture.title || '已采集商品' : '';
-    platform.textContent = summary ? (summary.sourcePlatform === 'SHOPEE' ? 'Shopee' : 'TikTok Shop') : '';
+    platform.textContent = summary ? sourceLabel(summary.sourcePlatform) : '';
     platform.hidden = !summary;
     get('current-capture').hidden = !capture;
+  }
+
+  function sourceLabel(platform) {
+    return platform === 'UPLOAD' ? '上传' : platform === 'SHOPEE' ? 'Shopee' : 'TikTok Shop';
   }
 
   function renderRecent() {
@@ -123,7 +129,7 @@
       const title = document.createElement('span');
       title.textContent = item.title;
       const platform = document.createElement('small');
-      platform.textContent = item.sourcePlatform === 'SHOPEE' ? 'Shopee' : 'TikTok Shop';
+      platform.textContent = sourceLabel(item.sourcePlatform);
       row.append(title, platform);
       row.addEventListener('click', () => {
         handoffId = item.id;
@@ -775,6 +781,47 @@
   }
   get('search').addEventListener('input', renderRecent);
   get('refresh-recent').addEventListener('click', loadRecent);
+  get('upload').addEventListener('click', () => get('upload-files').click());
+  get('upload-files').addEventListener('change', async event => {
+    const files = Array.from(event.target.files);
+    event.target.value = '';
+    if (!files.length || busy || uploadPending) return;
+    if (files.length > 10 || files.some(file => !['image/png', 'image/jpeg', 'image/webp'].includes(file.type)
+        || file.size > 8 * 1024 * 1024)) {
+      status('upload-status', '一次最多上传 10 张，每张最大 8 MB，支持 PNG、JPG 和 WebP。', true);
+      return;
+    }
+    const run = revision;
+    const body = new FormData();
+    for (const file of files) body.append('files', file);
+    const upload = uploadPending = Symbol();
+    updateActions();
+    status('upload-status', '正在上传图片…');
+    try {
+      const uploaded = await request(endpoint + '/uploads', {method: 'POST', body});
+      if (run !== revision || location.hash.split('?')[0] !== '#' + route) return;
+      const id = uploaded.captureId;
+      if (!/^[a-f0-9-]{36}$/i.test(id)) throw new Error('没有收到上传记录，请重试。');
+      status('upload-status');
+      handoffId = id;
+      history.replaceState(history.state, '', `#${route}?capture=${encodeURIComponent(id)}`);
+      setCaptureExpanded(true);
+      await readSource(id);
+      if (capture?.captureId === id) {
+        for (const photo of capture.images) if (selectable(photo.id)) selectedIds.add(photo.id);
+        updateActions();
+        status('upload-status');
+        void loadRecent();
+      }
+    } catch (error) {
+      if (run === revision) status('upload-status', error.message || '图片上传失败，请重试。', true);
+    } finally {
+      if (uploadPending === upload) {
+        uploadPending = null;
+        updateActions();
+      }
+    }
+  });
   get('monitor-toggle').addEventListener('click', () => {
     const monitor = get('monitor');
     monitor.hidden = !monitor.hidden;
@@ -815,7 +862,7 @@
       if (!png || png.size > 8 * 1024 * 1024) throw new Error('套版图导出失败或大于 8 MiB，请调整后重试。');
       const {resultId, templateId, templateVersion} = pending;
       const body = new FormData();
-      body.append('settings', new Blob([JSON.stringify({resultId, templateId, templateVersion})], {type: 'application/json'}));
+      body.append('settings', new Blob([JSON.stringify({resultId, templateId, templateVersion, templateOnly: true})], {type: 'application/json'}));
       body.append('image', png, 'composition.png');
       const draft = await request(endpoint + '/' + encodeURIComponent(pending.captureId) + '/production', {
         method: 'POST', body, headers: {'X-Commerce-Module': 'CAPTURE'}
@@ -824,7 +871,10 @@
       await openProductBulkUpload('', {...draft, printProduction: true}, current);
       if (current()) status('production-status');
     } catch (error) {
-      if (current()) status('production-status', error.message || '商品准备失败，请重试。', true);
+      if (current()) {
+        status('production-status', error.message || '商品准备失败，请重试。', true);
+        if (/模板|款式/.test(error.message || '')) get('template-link').hidden = false;
+      }
     } finally {
       if (preparation === pending) {
         preparation = null;
@@ -892,6 +942,8 @@
     get('search').value = '';
     status('recent-status');
     busy = false;
+    uploadPending = null;
+    status('upload-status');
     status('source-status');
     clearSource();
   });

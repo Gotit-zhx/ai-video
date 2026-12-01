@@ -74,7 +74,20 @@ record ProductPrintImagePlan(String name, List<Slot> slots) {
             }
             slots.sort(Comparator.comparing(Slot::original));
         }
-        if (style == null || style.colors().isEmpty()) {
+        if (!ProductPrintListingProfile.profiles(detail.capture(), json).isEmpty()) {
+            var byColor = new LinkedHashMap<String, List<Variant>>();
+            detail.skus().forEach(sku -> {
+                var values = attributes(sku, json);
+                var variant = new Variant(sku.getSkuKey(), sku.getSellerSku(), ProductSkuNaming.dimension(values, true),
+                        ProductSkuNaming.dimension(values, false), values, null);
+                byColor.computeIfAbsent(variant.color(), ignored -> new ArrayList<>()).add(variant);
+            });
+            for (var color : style.colors()) {
+                var variants = byColor.get(color.name());
+                if (variants == null || variants.isEmpty()) throw bad("套版商品缺少模板颜色规格，请重新制作");
+                slots.add(colorSlot(color.name(), color.name(), color.hex(), List.copyOf(variants)));
+            }
+        } else if (style == null || style.colors().isEmpty()) {
             List<CommerceSourceColorResolver.Color> colors;
             try {
                 colors = CommerceSourceColorResolver.resolve(detail);
@@ -190,7 +203,7 @@ record ProductPrintImagePlan(String name, List<Slot> slots) {
         return standard.isEmpty() ? ProductSkuNaming.size(label) : standard;
     }
 
-    private static String standardSize(String label) {
+    static String standardSize(String label) {
         String normalized = Normalizer.normalize(label, Normalizer.Form.NFKC).strip().toUpperCase(Locale.ROOT);
         var match = STANDARD_SIZE.matcher(normalized);
         if (match.find()) return match.group(1);

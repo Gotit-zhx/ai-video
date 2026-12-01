@@ -69,7 +69,7 @@ test('v2 sends the active product identity and images, then opens the matching c
   assert.deepEqual(tabs, [`https://hoyee.org.cn/#product-print-capture?capture=${captureId}`]);
 });
 
-test('v2 forwards the same sanitized SKU facts as regular collection for the active product', async () => {
+test('v2 discards listing facts even if they appear in a capture message', async () => {
   const { send, requests } = startWorker('赫逸印花采集 v2.0');
   const product = {
     sourceUrl: 'https://shopee.ph/product/400/999', sourceProductId: '209', sourceShopId: '105',
@@ -81,16 +81,39 @@ test('v2 forwards the same sanitized SKU facts as regular collection for the act
     skuCompleteness: {complete: true, expectedCount: 2, capturedCount: 2, variantDimensionCount: 2}
   };
   assert.equal((await send({...message, payload: {...message.payload, product}})).ok, true);
-  const sent = requests[0].product;
-  assert.equal(sent.sourceUrl, productUrl);
-  assert.equal(sent.categoryName, 'T-Shirts');
-  assert.equal(sent.description, 'Cotton');
-  assert.equal(sent.currency, 'PHP');
-  assert.deepEqual(sent.skus.map(({externalSkuId, price, originalPrice, stock, attributes}) =>
-    ({externalSkuId, price, originalPrice, stock, attributes})), product.skus);
-  const invalid = await send({...message, payload: {...message.payload, product: {...product, sourceProductId: '999'}}});
-  assert.equal(invalid.error.code, 'PRODUCT_ID_MISMATCH');
-  assert.equal(requests.length, 1);
+  assert.deepEqual(Object.keys(requests[0]).sort(), ['images', 'sourceUrl', 'title']);
+  assert.equal(requests[0].sourceUrl, productUrl);
+});
+
+test('v2 collects only variant images and excludes inherited main images', async () => {
+  const source = readFileSync(new URL('../src/content/capture-print.js', import.meta.url), 'utf8')
+    .replace('  sync();', '  globalThis.collectFixture = collect;');
+  const extracted = {
+    title: 'Original title', description: 'Original description',
+    images: [
+      {role:'MAIN', url:'https://cdn.example.com/main.png'},
+      {role:'GALLERY', url:'https://cdn.example.com/gallery.png'},
+      {role:'VARIANT', url:'https://cdn.example.com/red.png'}
+    ],
+    skus: [
+      {imageUrl:'https://cdn.example.com/black.png', imageSource:'SKU'},
+      {imageUrl:'https://cdn.example.com/main.png', imageSource:'PRODUCT_MAIN', imageInherited:true}
+    ]
+  };
+  const context = vm.createContext({
+    HeyiCollector: {
+      adapters: [{matchesPage: () => true, blockedReason: () => '', extract: async () => extracted}],
+      planListingImages: images => ({images})
+    },
+    document: {querySelector: () => ({})}, location: {href:productUrl}, window: {setInterval() {}}
+  });
+  vm.runInContext(source, context);
+  assert.deepEqual(JSON.parse(JSON.stringify(await context.collectFixture(productUrl))), {
+    images:['https://cdn.example.com/red.png', 'https://cdn.example.com/black.png']
+  });
+  extracted.images = extracted.images.slice(0, 2);
+  extracted.skus = extracted.skus.slice(1);
+  await assert.rejects(context.collectFixture(productUrl), /未读取到 SKU 图片/);
 });
 
 test('the two editions only handle their own capture messages and require the active top frame', async () => {

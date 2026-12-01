@@ -50,6 +50,14 @@ public class ShopeeAttributeResolver {
         if(definitions==null)throw bad("Shopee 未返回目标类目属性");
         Object supplied=request.get("productAttributes");
         if(!(supplied instanceof List<?> l)||l.isEmpty())if(request.get("shopeePayload") instanceof Map<?,?> p)supplied=p.get("attribute_list");
+        if (com.yingdao.aicommerce.product.application.ProductPrintListingProfile.templateOffer(request)) {
+            List<?> configured = supplied instanceof List<?> list ? list : List.of();
+            var missing = definitions.stream().filter(Map.class::isInstance).map(Map.class::cast)
+                    .filter(definition -> Boolean.TRUE.equals(definition.get("mandatory")) && !has(configured, definition.get("attribute_id")))
+                    .map(definition -> definition.get("name") + "（" + definition.get("attribute_id") + "）").toList();
+            if (!missing.isEmpty()) throw bad("请在采集模板填写类目属性：" + String.join("、", missing));
+            return configured;
+        }
         Map<String,Object> normalized;
         try { normalized=capture.getNormalizedData()==null?Map.of():json.readValue(capture.getNormalizedData(),Map.class); }
         catch(Exception e){throw bad("采集属性数据无法读取");}

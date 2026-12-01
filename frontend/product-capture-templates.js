@@ -9,7 +9,12 @@
   all('[data-icon]').forEach((el) => el.outerHTML = icon(el.dataset.icon));
   const uid = () => crypto.randomUUID();
   const color = (name,hex) => ({id:uid(),name,hex,colorCode:''});
-  const variant = (name='',image='',filename='',sample=false) => ({id:uid(),name,image,filename,sample,styleCode:'',colors:[color('','')],sizes:[]});
+  const markets = {PH:'菲律宾', MY:'马来西亚', TH:'泰国', VN:'越南', SG:'新加坡', ID:'印度尼西亚',
+    TW:'中国台湾', US:'美国', GB:'英国', JP:'日本', BR:'巴西', MX:'墨西哥', DE:'德国', FR:'法国', IT:'意大利', ES:'西班牙'};
+  const currencies = {PH:'PHP', MY:'MYR', TH:'THB', VN:'VND', SG:'SGD', ID:'IDR', TW:'TWD',
+    US:'USD', GB:'GBP', JP:'JPY', BR:'BRL', MX:'MXN', DE:'EUR', FR:'EUR', IT:'EUR', ES:'EUR'};
+  const platforms = {SHOPEE:'Shopee', TIKTOK_SHOP:'TikTok Shop'};
+  const variant = (name='',image='',filename='',sample=false) => ({id:uid(),name,image,filename,sample,styleCode:'',colors:[color('','')],sizes:[],listingProfiles:[]});
   const newTemplate = () => ({id:uid(),name:'',description:'',variants:[variant()]});
   let templates = [newTemplate()];
   let selected = templates[0].id, toastTimer, picking = null;
@@ -33,14 +38,17 @@
       variants: template.variants.map(v => ({
         id: v.id, name: v.name, imageId: v.imageId, styleCode: v.styleCode,
         colors: v.colors.map(c => ({id: c.id, name: c.name, hex: c.hex, colorCode: c.colorCode})),
-        sizes: v.sizes || []
+        sizes: v.sizes || [],
+        listingProfiles: (v.listingProfiles || []).map(profile => ({...profile,
+          attributes: (profile.attributes || []).filter(attribute => attribute.id && attribute.values?.some(value => value.id || value.name))
+        }))
       }))
     })})
   };
   let canEdit=false, ready=false, busy=false, loaded=0, total=0;
   function lockControls(){
-    all('.ct-editor input, .ct-editor button').forEach(node => {
-      if (!node.closest('.ct-settings-section')) node.disabled = busy || !canEdit;
+    all('.ct-editor input, .ct-editor select, .ct-editor button').forEach(node => {
+      if (!node.closest('.ct-settings-section')) node.disabled = busy || !canEdit || node.dataset.loading === 'true';
     });
     $('save').disabled = busy || !canEdit || Boolean(edits.get(selected)?.pending);
     all('.ct-template-item').forEach(node=>node.disabled=busy||!ready);
@@ -101,7 +109,7 @@
     });
     if(!list.children.length)list.append(el('p','empty-list','未找到模板'));lockControls();
   }
-  function drawEditor(){const t=current();$('editor-title').textContent=t.name||'填写模板';$('template-name').value=t.name;$('template-description').value=t.description;drawVariant();drawSizes();}
+  function drawEditor(){const t=current();$('editor-title').textContent=t.name||'填写模板';$('template-name').value=t.name;$('template-description').value=t.description;drawVariant();drawSizes();drawListingProfiles();}
   function drawVariant(){const v=active();picking=null;$('dropzone').classList.remove('picking');$('image-hint').textContent='';$('image-hint').hidden=true;$('variant-name').value=v.name;$('style-code').value=v.styleCode||'';
     $('product-image').hidden=!v.image;if(v.image)$('product-image').src=v.image;else $('product-image').removeAttribute('src');
     $('image-empty').hidden=!!v.image;$('replace-image').hidden=!v.image;$('sample-tag').hidden=!v.sample;$('image-filename').textContent=v.filename||'尚未上传图片';drawColors();
@@ -198,6 +206,163 @@
     changed();
     drawSizes();
     $('sizes').lastElementChild.querySelector('input').focus();
+  };
+
+  function profileField(title, input) {
+    const label = el('label', 'listing-field', title);
+    label.append(input);
+    return label;
+  }
+
+  function inputFor(profile, key, options = {}) {
+    const input = el('input');
+    Object.assign(input, options);
+    input.value = profile[key] ?? '';
+    input.oninput = () => {
+      profile[key] = input.type === 'number' ? (input.value === '' ? null : input.valueAsNumber) : input.value.trim();
+      changed();
+    };
+    return input;
+  }
+
+  function profileSelect(values, selected) {
+    const select = el('select');
+    for (const [key, label] of Object.entries(values)) select.add(new Option(label, key));
+    select.value = selected;
+    return select;
+  }
+
+  function drawListingProfiles(openIndex = 0) {
+    const container = $('listing-profiles');
+    const profiles = active().listingProfiles ||= [];
+    container.replaceChildren();
+    if (!profiles.length) container.append(el('p', 'empty-list', '暂无上架资料'));
+    profiles.forEach((profile, index) => {
+      const panel = el('details', 'listing-profile');
+      panel.open = index === openIndex;
+      const summary = el('summary');
+      const heading = () => { summary.textContent = platforms[profile.platform] + ' · ' + markets[profile.region]; };
+      heading();
+      const grid = el('div', 'listing-grid');
+      const platform = profileSelect(platforms, profile.platform);
+      const region = profileSelect(markets, profile.region);
+      const priceLabel = profileField('售价 · ' + currencies[profile.region],
+        inputFor(profile, 'price', {type:'number', min:'0.01', step:'0.01', inputMode:'decimal'}));
+      const category = inputFor(profile, 'categoryId', {maxLength:19, inputMode:'numeric'});
+      const categories = el('select');
+      categories.hidden = true;
+      categories.setAttribute('aria-label', '选择官方类目');
+      const loadCategories = el('button', 'text-button', '读取官方类目');
+      loadCategories.type = 'button';
+      const notice = el('p', 'listing-note');
+      notice.setAttribute('role', 'status');
+      notice.hidden = true;
+      function setNotice(text) { notice.textContent = text; notice.hidden = !text; }
+      function targetChanged() {
+        profile.platform = platform.value;
+        profile.region = region.value;
+        heading();
+        priceLabel.firstChild.textContent = '售价 · ' + currencies[profile.region];
+        categories.hidden = true;
+        setNotice('请核对该站点的售价、类目、品牌和属性。');
+        changed();
+      }
+      platform.onchange = region.onchange = targetChanged;
+      categories.onchange = () => {
+        if (categories.value) { category.value = profile.categoryId = categories.value; changed(); }
+      };
+      loadCategories.onclick = async () => {
+        const savedTarget = profile.platform + ':' + profile.region;
+        const currentTarget = () => panel.isConnected && savedTarget === profile.platform + ':' + profile.region;
+        loadCategories.dataset.loading = 'true';
+        lockControls();
+        setNotice('正在读取官方类目…');
+        try {
+          await loadMarketplaceShops({silent:true});
+          if (!currentTarget()) return;
+          const shop = crossPlatformPublishShops().find(shop => normalizedMarketplacePlatform(shop.platform) === profile.platform
+            && String(shop.region || '').toUpperCase() === profile.region);
+          if (!shop) throw Error('当前站点没有已授权店铺。可填写官方类目编号。');
+          const options = await request(`/api/v1/shops/${encodeURIComponent(shop.id)}/publish-options`);
+          if (!currentTarget()) return;
+          const rows = profile.platform === 'SHOPEE' ? options.categories?.category_list : options.categories?.categories;
+          const leaves = destinationCategoryLeaves(rows || [], profile.platform);
+          categories.replaceChildren(new Option('选择官方类目', ''));
+          for (const leaf of leaves) categories.add(new Option(leaf.label, leaf.id));
+          if (!leaves.length) throw Error('该店铺没有返回可选类目。');
+          categories.value = leaves.some(leaf => leaf.id === profile.categoryId) ? profile.categoryId : '';
+          categories.hidden = false;
+          setNotice('');
+        } catch(error) { if (currentTarget()) setNotice(error.message); }
+        finally { delete loadCategories.dataset.loading; lockControls(); }
+      };
+      const title = profileField('商品标题', inputFor(profile, 'title', {maxLength:255}));
+      title.classList.add('ct-listing-wide');
+      const categoryRow = el('div', 'listing-category');
+      categoryRow.append(profileField('官方类目编号', category), loadCategories, categories, notice);
+      grid.append(profileField('平台', platform), profileField('站点', region), title, priceLabel,
+        profileField('每个 SKU 的库存', inputFor(profile, 'stock', {type:'number', min:'0', max:'99999', step:'1'})),
+        categoryRow, profileField('品牌编号（留空为无品牌）', inputFor(profile, 'brandId', {maxLength:19, inputMode:'numeric'})),
+        profileField('品牌名称', inputFor(profile, 'brandName', {maxLength:128})));
+      const attributes = el('div', 'listing-attributes');
+      const attributeHeading = el('div', 'field-heading');
+      const addAttribute = el('button', 'text-button', '添加属性');
+      addAttribute.type = 'button';
+      attributeHeading.append(el('strong', '', '类目属性'), addAttribute);
+      attributes.append(attributeHeading);
+      (profile.attributes || []).forEach((attribute, position) => {
+        const row = el('div', 'listing-attribute');
+        const id = inputFor(attribute, 'id', {maxLength:19, inputMode:'numeric'});
+        const value = el('input');
+        value.maxLength = 300;
+        value.value = (attribute.values || []).filter(item => item.id).map(item => item.id).join(',');
+        const custom = el('input');
+        custom.maxLength = 128;
+        custom.value = (attribute.values || []).find(item => !item.id)?.name || '';
+        value.oninput = custom.oninput = () => {
+          const ids = [...new Set(value.value.split(/[,，]/).map(id => id.trim()).filter(Boolean))];
+          attribute.values = ids.length ? ids.map(id => ({id, name:''})) : [{id:'', name:custom.value.trim()}];
+          changed();
+        };
+        const remove = el('button', 'text-button', '删除');
+        remove.type = 'button';
+        remove.setAttribute('aria-label', `删除第 ${position + 1} 项属性`);
+        remove.onclick = () => { profile.attributes.splice(position, 1); changed(); drawListingProfiles(index); };
+        row.append(profileField('属性编号', id), profileField('值编号（多项用逗号分隔）', value),
+          profileField('或填自定义值', custom), remove);
+        attributes.append(row);
+      });
+      addAttribute.onclick = () => {
+        const list = profile.attributes ||= [];
+        if (list.length >= 40) { toast('最多配置 40 个类目属性'); return; }
+        list.push({id:'', values:[]});
+        drawListingProfiles(index);
+        $('listing-profiles').children[index].querySelector('.ct-listing-attribute:last-child input').focus();
+      };
+      const removeProfile = el('button', 'text-button', '删除此站点');
+      removeProfile.type = 'button';
+      removeProfile.onclick = () => {
+        profiles.splice(index, 1);
+        changed();
+        drawListingProfiles(Math.max(0, index - 1));
+        $('add-listing-profile').focus();
+      };
+      panel.append(summary, grid, attributes, removeProfile);
+      container.append(panel);
+    });
+    lockControls();
+  }
+
+  $('add-listing-profile').onclick = () => {
+    if (!canEdit || busy) return;
+    const profiles = active().listingProfiles ||= [];
+    const available = Object.keys(platforms).flatMap(platform => Object.keys(markets).map(region => ({platform, region})))
+      .find(target => !profiles.some(profile => profile.platform === target.platform && profile.region === target.region));
+    if (!available) { toast('已添加全部平台站点'); return; }
+    profiles.push({...available, title:'', price:null, stock:null, categoryId:'', brandId:'', brandName:'', attributes:[]});
+    changed();
+    drawListingProfiles(profiles.length - 1);
+    $('listing-profiles').lastElementChild.querySelector('select').focus();
   };
 
   $('add-color').onclick=()=>{if(!canEdit||busy)return;if(active().colors.length>=30){toast('每个款式最多 30 个颜色');return;}active().colors.push(color('',''));changed();drawColors();$('colors').lastElementChild.querySelectorAll('input')[1].focus();};

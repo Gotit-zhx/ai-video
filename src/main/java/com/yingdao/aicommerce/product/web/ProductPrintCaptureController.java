@@ -53,6 +53,20 @@ public class ProductPrintCaptureController {
         return ApiResponse.ok(service.fromCapture(captureId, user));
     }
 
+    @PostMapping(path = "/uploads", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ApiResponse<ProductPrintCaptureService.Lookup> upload(@RequestPart("files") java.util.List<MultipartFile> files,
+            @AuthenticationPrincipal PlatformPrincipal user) {
+        return ApiResponse.created(service.upload(files, user));
+    }
+
+    @GetMapping("/{captureId}/uploaded-images/{imageId}")
+    public ResponseEntity<byte[]> uploadedImage(@PathVariable String captureId, @PathVariable String imageId,
+            @AuthenticationPrincipal PlatformPrincipal user) {
+        var image = service.uploadedImage(captureId, imageId, user);
+        return ResponseEntity.ok().contentType(MediaType.parseMediaType(image.mimeType())).cacheControl(CacheControl.noStore())
+                .header("X-Content-Type-Options", "nosniff").body(java.util.Base64.getDecoder().decode(image.dataBase64()));
+    }
+
     @GetMapping("/{captureId}/results")
     public ApiResponse<java.util.List<CommerceSampleService.CaptureResult>> results(@PathVariable String captureId,
             @AuthenticationPrincipal PlatformPrincipal user) {

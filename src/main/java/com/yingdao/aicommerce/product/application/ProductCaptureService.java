@@ -364,6 +364,30 @@ public class ProductCaptureService {
 
     /** Print source snapshots are separate from the existing editable capture queue. */
     @Transactional
+    public String importPrintImages(String url, String title, List<String> images, Map<String, Object> legacy,
+                                    PlatformPrincipal user) {
+        if (legacy != null) {
+            // Previously installed V2 collectors send the full product alongside a mixed gallery.
+            // Retain only variant images from that payload and discard all listing facts.
+            var skuImages = new java.util.LinkedHashSet<String>();
+            if (legacy.get("skus") instanceof List<?> skus) {
+                for (Object sku : skus) {
+                    if (sku instanceof Map<?, ?> row && row.get("imageUrl") instanceof String image && !image.isBlank()
+                            && !Boolean.TRUE.equals(row.get("imageInherited"))
+                            && !"PRODUCT_MAIN".equals(row.get("imageSource"))) skuImages.add(image);
+                }
+            }
+            if (legacy.get("images") instanceof List<?> gallery) {
+                for (Object image : gallery) if (image instanceof Map<?, ?> row
+                        && "VARIANT".equals(row.get("role")) && row.get("url") instanceof String address) skuImages.add(address);
+            }
+            images = skuImages.stream().limit(20).toList();
+            if (images.isEmpty()) throw badRequest("未读取到 SKU 图片，请重新采集或在工作台上传图片");
+        }
+        return importPrintSource(url, title, images, null, user);
+    }
+
+    @Transactional
     public String importPrintSource(String url, String title, List<String> imageUrls,
                                     Map<String, Object> product, PlatformPrincipal principal) {
         if (!principal.permissionCodes().contains("product:collect")) {
@@ -414,6 +438,36 @@ public class ProductCaptureService {
         insertImages(snapshot, images);
         if (product != null) savePrintSourceProduct(snapshot, name, images, product);
         return snapshot.getId();
+    }
+
+    @Transactional
+    public String importUploadedPrintSource(List<CommerceImageArchive.Archived> images, PlatformPrincipal user) {
+        String organization = user.organizationId();
+        String fingerprint = sha256(writeJson(List.of("print-upload", user.userId(),
+                images.stream().map(CommerceImageArchive.Archived::sha256).toList())));
+        String key = "print-upload-" + fingerprint;
+        ProductCapture existing = findByIdempotency(organization, key);
+        if (existing != null) return existing.getId();
+        var capture = new ProductCapture(organization, user.userId(), key, fingerprint,
+                "UPLOAD", "urn:heyi:print-upload:" + fingerprint, null, fingerprint, "上传图片 · " + fingerprint.substring(0, 6),
+                null, null, null, null, null, null, "{}", "{}");
+        capture.assignPrintSource();
+        try {
+            captureMapper.insert(capture);
+        } catch (DuplicateKeyException duplicate) {
+            var winner = captureMapper.selectOne(new QueryWrapper<ProductCapture>()
+                    .eq("organization_id", organization).eq("idempotency_key", key).last("FOR UPDATE"));
+            if (winner == null) throw duplicate;
+            return winner.getId();
+        }
+        for (int index = 0; index < images.size(); index++) {
+            var uploaded = images.get(index);
+            String url = CommercePublicationDrafts.PREFIX + uploaded.storageKey();
+            var image = new ProductCaptureImage(organization, capture.getId(), url, "VARIANT", null,
+                    index, uploaded.mimeType(), "{}");
+            imageMapper.insert(image);
+        }
+        return capture.getId();
     }
 
     private void savePrintSourceProduct(ProductCapture capture, String name, List<String> images,
@@ -782,14 +836,29 @@ public class ProductCaptureService {
                 new LambdaQueryWrapper<ProductPublishAudit>()
                         .eq(ProductPublishAudit::getOrganizationId, principal.organizationId())
                         .eq(ProductPublishAudit::getIdempotencyKey, key));
+        body.remove(ProductPrintListingProfile.SNAPSHOT);
+        var printRequest = Map.<String, Object>of();
+        ProductPrintListingProfile printOffer = null;
+        if (!ProductPrintListingProfile.profiles(capture, objectMapper).isEmpty()) {
+            printRequest = existing != null ? readMap(existing.getRequestJson())
+                    : listingTemplates.printWorkflowRequest(principal.organizationId(), id, key, destination, shopId);
+            printOffer = ProductPrintListingProfile.selected(printRequest, objectMapper);
+            if (printOffer == null || !ProductPrintProductionService.directListing(printRequest))
+                throw badRequest("请从采集链接的开始上架入口提交套版商品");
+            printOffer.apply(body, objectMapper);
+            body.put(ProductPrintProductionService.DIRECT_LISTING, true);
+            for (String field : List.of("warehouseId", "publishStock", "skuStocks")) {
+                if (printRequest.containsKey(field)) body.put(field, printRequest.get(field));
+            }
+        }
         if (listingTemplates != null) {
-            var snapshot = existing != null
+            var snapshot = printOffer != null ? ProductListingTemplateService.snapshotFrom(printRequest) : existing != null
                     ? ProductListingTemplateService.snapshotFrom(readMap(existing.getRequestJson()))
                     : listingTemplates.publishSnapshot(principal.organizationId(), id, key, destination, shopId, capture);
             ProductListingTemplateService.apply(body, snapshot);
         } else body.remove("listingTemplateSnapshot");
         if (listingLogistics != null && "SHOPEE".equals(destination)) {
-            var shipping = existing != null
+            var shipping = printOffer != null ? ProductListingLogisticsService.snapshotFrom(printRequest) : existing != null
                     ? ProductListingLogisticsService.snapshotFrom(readMap(existing.getRequestJson()))
                     : listingLogistics.publishSnapshot(principal.organizationId(), id, key, shopId, capture.getDataModule());
             ProductListingLogisticsService.apply(body, shipping);
@@ -827,8 +896,11 @@ public class ProductCaptureService {
             // caller/audit body unchanged so header-only requests retain their fingerprint.
             Map<String, Object> providerRequest = mutableMap(body);
             providerRequest.put("idempotencyKey", key);
+            ProductCapture publication = printOffer == null ? capture : capture.forListing(printOffer.title(),
+                    ProductListingTemplateService.publicationDescription(capture, body), printOffer.currency(),
+                    printOffer.price(), printOffer.brandName());
             ProductPublishingProvider.PublishResult result = provider.publish(
-                    capture, destination, shopId, providerRequest, () -> {
+                    publication, destination, shopId, providerRequest, () -> {
                         externalCreationEntered[0] = true;
                         externalCreateBoundary.enter();
                     });

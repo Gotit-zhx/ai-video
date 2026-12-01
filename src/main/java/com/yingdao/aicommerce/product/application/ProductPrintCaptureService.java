@@ -7,8 +7,11 @@ import com.yingdao.aicommerce.shop.infrastructure.MarketplaceApiException;
 import com.yingdao.aicommerce.shop.infrastructure.MarketplaceImageDownloader;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.web.multipart.MultipartFile;
 
+import java.io.IOException;
 import java.util.Base64;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Objects;
 
@@ -51,8 +54,37 @@ public class ProductPrintCaptureService {
     }
 
     private Lookup lookupView(ProductCaptureService.PrintSource source) {
-        var images = source.images().stream().map(this::displayImage).filter(Objects::nonNull).toList();
+        var images = source.images().stream().map(image -> displayImage(source, image)).filter(Objects::nonNull).toList();
         return new Lookup(source.capture().getId(), source.capture().getSourceUrl(), source.capture().getTitle(), images);
+    }
+
+    public Lookup upload(List<MultipartFile> files, PlatformPrincipal user) {
+        requireEdit(user);
+        if (files == null || files.isEmpty() || files.size() > 10)
+            throw new BusinessException(HttpStatus.BAD_REQUEST, "请选择 1 至 10 张图片");
+        var images = new LinkedHashMap<String, CommerceImageArchive.Archived>();
+        try {
+            for (var file : files) {
+                if (file.getSize() > ProductCaptureTemplateService.MAX_IMAGE_BYTES)
+                    throw new BusinessException(HttpStatus.BAD_REQUEST, "每张图片最大 8 MB");
+                byte[] bytes = file.getBytes();
+                ProductCaptureTemplateService.dimensions(bytes);
+                String hash = CommerceImageArchive.sha(bytes);
+                images.computeIfAbsent(hash, ignored -> archive.store(user.organizationId(), bytes));
+            }
+        } catch (IOException invalid) {
+            throw new BusinessException(HttpStatus.BAD_REQUEST, "图片读取失败，请重新选择");
+        }
+        return fromCapture(captures.importUploadedPrintSource(List.copyOf(images.values()), user), user);
+    }
+
+    public CommerceDesignImageGateway.Reference uploadedImage(String captureId, String imageId, PlatformPrincipal user) {
+        requireEdit(user);
+        var source = captures.getPrintSource(captureId, user);
+        var image = source.images().stream().filter(candidate -> candidate.getId().equals(imageId)).findFirst();
+        if (!uploaded(source) || image.isEmpty() || !image.get().getOriginalUrl().startsWith(CommercePublicationDrafts.PREFIX))
+            throw new BusinessException(HttpStatus.NOT_FOUND, "找不到上传图片");
+        return archive.read(user.organizationId(), image.get().getOriginalUrl().substring(CommercePublicationDrafts.PREFIX.length()));
     }
 
     public CommerceSampleService.View extract(String captureId, String imageId, boolean confirmed, String key,
@@ -63,9 +95,12 @@ public class ProductPrintCaptureService {
         }
         var source = captures.getPrintSource(captureId, user);
         var image = source.images().stream().filter(candidate -> candidate.getId().equals(imageId))
-                .map(this::displayImage).filter(Objects::nonNull).findFirst()
+                .map(candidate -> displayImage(source, candidate)).filter(Objects::nonNull).findFirst()
                 .orElseThrow(() -> new BusinessException(HttpStatus.NOT_FOUND, "找不到所选商品图片"));
         return samples.extractCapturePrint(key, captureId, image.id(), () -> {
+            if (uploaded(source)) {
+                return Base64.getDecoder().decode(uploadedImage(captureId, imageId, user).dataBase64());
+            }
             String archived = sourceArchives.find(captureId, image.id(), source.capture().getVersion(), user);
             if (archived != null) {
                 return Base64.getDecoder().decode(archive.read(user.organizationId(), archived).dataBase64());
@@ -99,8 +134,14 @@ public class ProductPrintCaptureService {
         return samples.captureResultImage(id, user);
     }
 
-    private Image displayImage(ProductCaptureImage image) {
+    private static boolean uploaded(ProductCaptureService.PrintSource source) {
+        return "UPLOAD".equals(source.capture().getSourcePlatform());
+    }
+
+    private Image displayImage(ProductCaptureService.PrintSource source, ProductCaptureImage image) {
         if ("SIZE_CHART".equals(image.getRoleName())) return null;
+        if (uploaded(source)) return new Image(image.getId(), "/api/v1/product-print-capture/"
+                + source.capture().getId() + "/uploaded-images/" + image.getId());
         try {
             return new Image(image.getId(), imageUrls.validate(image.getOriginalUrl()));
         } catch (BusinessException invalid) {

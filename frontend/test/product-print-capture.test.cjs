@@ -29,6 +29,7 @@ async function workspace(t, submit, history = [], styles = {ready: [shortSleeve]
   const drafts = [];
   const bulk = [];
   const sourceReads = [];
+  const uploads = [];
   window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
   window.HTMLDialogElement.prototype.close = function () { this.open = false; };
   window.HTMLCanvasElement.prototype.toBlob = function (callback) {
@@ -50,6 +51,10 @@ async function workspace(t, submit, history = [], styles = {ready: [shortSleeve]
     const captures = [{id: captureId, title: '示例', sourcePlatform: 'SHOPEE'},
       {id: otherCaptureId, title: '新款', sourcePlatform: 'TIKTOK_SHOP'}];
     if (path === endpoint) return success(captures);
+    if (path === endpoint + '/uploads') {
+      uploads.push(options.body);
+      return success({captureId});
+    }
     const selected = captures.find(item => path === `${endpoint}/${item.id}`);
     if (selected) {
       sourceReads.push(path);
@@ -89,7 +94,7 @@ async function workspace(t, submit, history = [], styles = {ready: [shortSleeve]
   await flush();
 
   return {
-    window, get, drafts, bulk, sourceReads,
+    window, get, drafts, bulk, sourceReads, uploads,
     submissions, resultLookups,
     resultButtons: () => [...get('results').querySelectorAll('[data-result]')],
     sourceImages: () => [...get('source-images').querySelectorAll('input')],
@@ -349,7 +354,7 @@ test('outline dragging and resizing update placement and the adjusted PNG goes t
     reader.onload = () => resolve(JSON.parse(reader.result));
     reader.readAsText(settings);
   });
-  assert.deepEqual(settingsJson, {resultId: 'print-a', templateId: 'style', templateVersion: 3});
+  assert.deepEqual(settingsJson, {resultId: 'print-a', templateId: 'style', templateVersion: 3, templateOnly:true});
   assert.equal(app.bulk[0].draft.id, 'draft-id');
   assert.equal(app.bulk[0].draft.printProduction, true);
   assert.equal(get('production-status').hidden, true);
@@ -382,4 +387,20 @@ test('switching print results blocks submission until the new composition is rea
     reader.readAsText(app.drafts[0].get('settings'));
   });
   assert.equal(settings.resultId, 'print-b');
+});
+
+test('image upload reopens the same extraction workspace and waits for paid confirmation', async t => {
+  const app = await workspace(t, result);
+  const {get, window} = app;
+  const input = get('upload-files');
+  Object.defineProperty(input, 'files', {value:[new window.File(['image'], 'print.png', {type:'image/png'})]});
+  input.dispatchEvent(new window.Event('change'));
+  await flush();
+  assert.equal(app.uploads.length, 1);
+  assert.equal(app.uploads[0].getAll('files')[0].name, 'print.png');
+  assert.equal(app.sourceImages().filter(input => input.checked).length, 3);
+  assert.equal(app.get('extract').disabled, true);
+  assert.equal(app.submissions.length, 0);
+  await app.extract();
+  assert.deepEqual(app.submissions.map(item => item.imageId), ['a', 'b', 'c']);
 });

@@ -221,6 +221,64 @@ class ProductCaptureServiceTest {
         assertTrue(saved.getValue().getSourceJson().contains("_merchantSkuNaming"));
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"SHOPEE", "UPLOAD"})
+    void v2ImageOnlySourcesCreateTheSameTemplateSkus(String platform) throws Exception {
+        var json = new ObjectMapper();
+        var print = mock(ProductPrintCaptureService.class);
+        var templates = mock(ProductCaptureTemplateService.class);
+        var listings = mock(ProductListingTemplateService.class);
+        var archive = mock(CommerceImageArchive.class);
+        var naming = mock(ProductSkuNamingService.class);
+        var user = new PlatformPrincipal("maker", "org-a", "org-a", "maker", "Maker", "",
+                true, List.of(), List.of("product:edit", "product:publish"));
+        var source = new ProductCapture("org-a", "maker", "image-source", "hash", platform,
+                "https://example.test/product", null, "source", "Original title", null,
+                "Original category", "Original brand", null, null, null, "{\"attributes\":{\"Material\":\"Original\"}}", "{}");
+        source.assignPrintSource();
+        when(captureMapper.selectOne(any())).thenReturn(source, (ProductCapture) null);
+        when(print.results(source.getId(), user)).thenReturn(List.of(
+                new CommerceSampleService.CaptureResult("photo", "artwork", "READY", "/artwork.png", "", false)));
+        var colors = List.of(new ProductCaptureTemplateService.Color("white", "White", "#FFFFFF", "WH"),
+                new ProductCaptureTemplateService.Color("black", "Black", "#111111", "BK"));
+        var sizes = List.of(new ProductCaptureTemplateService.Size(java.util.UUID.randomUUID().toString(),
+                "XL", "XL", null, null, null, null));
+        var profile = new ProductPrintListingProfile("SHOPEE", "PH", "Template title", BigDecimal.valueOf(299),
+                0, "82", "", "", List.of());
+        var variant = new ProductCaptureTemplateService.VariantView("variant", "Shirt", "base", "/base.png",
+                "base.png", colors, "A01", sizes, List.of(profile));
+        when(templates.requirePrintBase("style", user)).thenReturn(
+                new ProductCaptureTemplateService.View("style", 3, "Shirt", "", List.of(variant), false));
+        when(listings.configuredPrintDescription("org-a", "style", "SHOPEE")).thenReturn("Saved template details");
+        when(archive.store(eq("org-a"), any(byte[].class))).thenReturn(
+                new CommerceImageArchive.Archived("tenant/composition", "hash", "image/png", 100));
+        when(naming.printCompositionCode(eq("org-a"), eq("artwork"), anyString()))
+                .thenReturn(new ProductSkuNaming.PatternCode("A01", "8F3A6C2D"));
+        var production = new ProductPrintProductionService(service, print, templates, archive, captureMapper,
+                imageMapper, skuMapper, json, naming);
+        org.springframework.test.util.ReflectionTestUtils.setField(production, "listingTemplates", listings);
+        var png = new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(160, 160, java.awt.image.BufferedImage.TYPE_INT_RGB), "PNG", png);
+        var file = new org.springframework.mock.web.MockMultipartFile("image", "layout.png", "image/png", png.toByteArray());
+
+        var draft = production.prepare(source.getId(), new ProductPrintProductionService.Settings("artwork", "style", 3L, true), file, user);
+        var saved = ArgumentCaptor.forClass(ProductCapture.class);
+        var skus = ArgumentCaptor.forClass(ProductCaptureSku.class);
+        var gallery = ArgumentCaptor.forClass(ProductCaptureImage.class);
+        verify(captureMapper).insert(saved.capture());
+        verify(skuMapper, times(2)).insert(skus.capture());
+        verify(imageMapper).insert(gallery.capture());
+        assertEquals(2, draft.skuCount());
+        assertEquals("Template title", draft.title());
+        assertEquals("Saved template details", saved.getValue().getDescription());
+        assertEquals("PHP", saved.getValue().getCurrency());
+        assertFalse(saved.getValue().getNormalizedData().contains("Original"));
+        assertEquals(List.of("A01-WH-XL-8F3A6C2D", "A01-BK-XL-8F3A6C2D"),
+                skus.getAllValues().stream().map(ProductCaptureSku::getSellerSku).toList());
+        assertEquals(List.of(0, 0), skus.getAllValues().stream().map(ProductCaptureSku::getStock).toList());
+        assertEquals(List.of(), service.approvalMissingFields(saved.getValue(), skus.getAllValues(), List.of(gallery.getValue())));
+    }
+
     @Test
     void printSourceLookupUsesExactTenantAndMarketplaceIdentity() {
         ProductCapture capture = capture("org-a");

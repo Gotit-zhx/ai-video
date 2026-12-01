@@ -145,16 +145,25 @@ public class ProductListingTemplateService {
         return captureTemplateId.isEmpty() ? CommerceModule.current() : CommerceModule.CAPTURE;
     }
 
+    String configuredPrintDescription(String organizationId, String scope, String destination) {
+        Template template = get(organizationId, destination, CommerceModule.CAPTURE, scope);
+        return template.version() > 0 ? text(template.description()) : "";
+    }
+
     public Map<String, Object> snapshot(String organizationId, String destination, ProductCapture capture) {
         String scope = ProductPrintProductionService.templateId(capture, json);
         Template template = scope.isEmpty() ? get(organizationId, destination, capture.getDataModule())
                 : get(organizationId, destination, capture.getDataModule(), scope);
+        boolean fromTemplate = !ProductPrintListingProfile.profiles(capture, json).isEmpty();
+        if (fromTemplate && (template.version() == 0 || text(template.description()).isBlank()))
+            throw bad("请在采集模板保存 " + template.platform() + " 的详情文案和包裹规格");
+        boolean usePackage = template.enabled() || fromTemplate;
         var snapshot = new LinkedHashMap<String, Object>();
         snapshot.put("platform", template.platform());
         snapshot.put("dataModule", capture.getDataModule());
         snapshot.put("name", template.name());
         snapshot.put("version", template.version());
-        snapshot.put("enabled", template.enabled());
+        snapshot.put("enabled", usePackage);
         boolean useTemplateDescription = scope.isEmpty() ? template.enabled() : !text(template.description()).isBlank();
         String description = useTemplateDescription ? template.description() : originalDescription(capture);
         var measurements = ProductPrintProductionService.sizeMeasurements(capture, json);
@@ -166,7 +175,7 @@ public class ProductListingTemplateService {
         if (template.enabled() || !scope.isEmpty()) {
             snapshot.put("sizeChartImageKey", text(template.sizeChartImageKey()));
         }
-        if (template.enabled()) {
+        if (usePackage) {
             snapshot.put("weightGrams", template.weightGrams().toPlainString());
             snapshot.put("packageLengthCm", template.packageLengthCm().toPlainString());
             snapshot.put("packageWidthCm", template.packageWidthCm().toPlainString());
@@ -177,15 +186,9 @@ public class ProductListingTemplateService {
 
     public Map<String, Object> publishSnapshot(String organizationId, String captureId, String key,
                                                String destination, String shopId, ProductCapture capture) {
-        var workflow = WORKFLOW_PUBLISH_KEY.matcher(key);
-        if (workflow.matches() && !ProductPrintProductionService.templateId(capture, json).isEmpty()) {
-            var queued = db.query("""
-                    SELECT request_json FROM product_publish_workflows
-                    WHERE organization_id=? AND capture_id=? AND id=? AND destination_platform=?
-                      AND (shop_id=? OR (shop_id IS NULL AND request_json->>'$.shopId'=?))
-                    """, (rs, n) -> read(rs.getString(1)), organizationId, captureId, workflow.group(1),
-                    destination, shopId, shopId);
-            if (!queued.isEmpty()) return snapshotFrom(queued.getFirst());
+        if (!ProductPrintProductionService.templateId(capture, json).isEmpty()) {
+            var queued = printWorkflowRequest(organizationId, captureId, key, destination, shopId);
+            if (!queued.isEmpty()) return snapshotFrom(queued);
         }
         var saved = db.query("""
                 SELECT request_json FROM product_publish_workflows
@@ -193,6 +196,19 @@ public class ProductListingTemplateService {
                 """, (rs, n) -> read(rs.getString(1)), organizationId, captureId, key);
         // Old workflows retain their original behavior. New ones reuse the immutable snapshot.
         return !saved.isEmpty() ? snapshotFrom(saved.getFirst()) : snapshot(organizationId, destination, capture);
+    }
+
+    Map<String, Object> printWorkflowRequest(String organizationId, String captureId, String key,
+                                             String destination, String shopId) {
+        var workflow = WORKFLOW_PUBLISH_KEY.matcher(key);
+        if (!workflow.matches()) return Map.of();
+        var queued = db.query("""
+                SELECT request_json FROM product_publish_workflows
+                WHERE organization_id=? AND capture_id=? AND id=? AND destination_platform=?
+                  AND (shop_id=? OR (shop_id IS NULL AND request_json->>'$.shopId'=?))
+                """, (rs, n) -> read(rs.getString(1)), organizationId, captureId, workflow.group(1),
+                destination, shopId, shopId);
+        return queued.isEmpty() ? Map.of() : queued.getFirst();
     }
 
     public void applyCapture(String organizationId, String sourcePlatform, Map<String, Object> normalized) {

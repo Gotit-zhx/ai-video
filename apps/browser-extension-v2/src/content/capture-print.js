@@ -10,11 +10,12 @@
     const product = await adapter.extract(document.querySelector('main') || document.body, url, 'DETAIL');
     if (location.href !== url || adapter.blockedReason()) throw new Error('商品页面已变化，请重新采集');
     const images = collector.planListingImages([
-      ...product.images.filter(image => ['MAIN', 'GALLERY', 'VARIANT'].includes(image.role)),
-      ...product.skus.map(sku => ({url: sku.imageUrl, role: 'VARIANT'}))
+      ...product.images.filter(image => image.role === 'VARIANT'),
+      ...product.skus.filter(sku => !sku.imageInherited && sku.imageSource !== 'PRODUCT_MAIN')
+        .map(sku => ({url: sku.imageUrl, role: 'VARIANT'}))
     ], 20).images.map(image => image.url);
-    if (!product.title || !images.length) throw new Error('未读取到商品图片，请等详情页加载完成后重试');
-    return {title: product.title, images, product};
+    if (!images.length) throw new Error('未读取到 SKU 图片，请选择商品规格后重试，或到工作台上传图片');
+    return {images};
   }
 
   async function run(button, notice, url) {

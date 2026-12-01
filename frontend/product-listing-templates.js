@@ -72,7 +72,7 @@
   }
   const draftValues = new Map();
   function readDraft() {
-    return {name:byId('listing-template-name').value,enabled:byId('listing-template-enabled').checked,
+    return {name:byId('listing-template-name').value,enabled:Boolean(dialogCaptureTemplateId) || byId('listing-template-enabled').checked,
       description:byId('listing-template-description').value,
       sizeChartImageKey:inlineScope ? chartKey : dialogTemplate(platform)?.sizeChartImageKey || '',
       weightGrams:String(Math.round(Number(byId('listing-template-weight').value)*1000000)/1000),
@@ -307,10 +307,10 @@
     platform = 'SHOPEE';
     const form = byId('product-listing-template-form');
     form.reset();
-    byId('listing-template-toggle-label').textContent = captureTemplateId ? '应用模板包裹规格' : '自动应用模板';
-    byId('listing-template-toggle-hint').textContent = captureTemplateId ? '上架时使用此模板的包裹重量和尺寸。'
-      : '新采集商品及已有未提交商品上传时，使用目标平台的详情与包裹规格。';
+    byId('listing-template-enabled').closest('label').hidden = Boolean(captureTemplateId);
+    byId('listing-template-description-priority').textContent = '套版上架使用在此保存的详情文案和包裹规格。';
     byId('listing-template-description-priority').hidden = !captureTemplateId;
+    byId('listing-template-legacy-note').hidden = Boolean(captureTemplateId);
     byId('listing-template-error').textContent = '';
     byId('listing-template-status').textContent = '正在读取模板…';
     const unsaved = inlineScope && !inlineScope.exists();

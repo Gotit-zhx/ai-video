@@ -83,6 +83,18 @@ public class ProductCaptureSku {
 
     public ProductCaptureSku forPublication(String publicationKey, String merchantCode, String publicationImageUrl,
                                             String publicationImageSource, String publicationAttributes) {
+        return publicationCopy(publicationKey, merchantCode, publicationImageUrl, publicationImageSource,
+                publicationAttributes, price, originalPrice, stock);
+    }
+
+    public ProductCaptureSku withListingOffer(BigDecimal listingPrice, int listingStock) {
+        return publicationCopy(skuKey, sellerSku, imageUrl, imageSource, attributesJson,
+                listingPrice, listingPrice, listingStock);
+    }
+
+    private ProductCaptureSku publicationCopy(String publicationKey, String merchantCode, String publicationImageUrl,
+                                              String publicationImageSource, String publicationAttributes,
+                                              BigDecimal price, BigDecimal originalPrice, Integer stock) {
         var copy = new ProductCaptureSku(organizationId, captureId, publicationKey, externalSkuId,
                 merchantCode, variationName, price, originalPrice, stock, publicationImageUrl,
                 publicationImageSource, publicationAttributes, sourceJson, sortOrder);

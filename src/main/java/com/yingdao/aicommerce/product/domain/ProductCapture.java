@@ -89,6 +89,22 @@ public class ProductCapture {
         this.updatedAt = Instant.now();
     }
 
+    public ProductCapture forListing(String title, String description, String currency, BigDecimal price, String brand) {
+        var copy = new ProductCapture(organizationId, createdBy, idempotencyKey, requestFingerprint, sourcePlatform,
+                sourceUrl, sourceShopId, sourceProductId, title, description, categoryName, brand, currency,
+                price, price, normalizedData, rawData);
+        copy.id = id;
+        copy.dataModule = dataModule;
+        copy.status = status;
+        copy.version = version;
+        copy.approvedAt = approvedAt;
+        copy.approvedBy = approvedBy;
+        copy.publishedAt = publishedAt;
+        copy.createdAt = createdAt;
+        copy.updatedAt = updatedAt;
+        return copy;
+    }
+
     public void recapture(String title, String description, String categoryName,
                           String brandName, String currency, BigDecimal priceMin,
                           BigDecimal priceMax, String normalizedData, String rawData) {

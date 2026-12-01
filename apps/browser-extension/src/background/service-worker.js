@@ -299,14 +299,12 @@ async function capturePrintSource(raw, senderUrl) {
     throw new ApiError("请在商品详情页采集", 400, "INVALID_PRODUCT_URL");
   }
   if (platform === "TIKTOK_SHOP") source.searchParams.set("product_id", identity.productId);
-  const title = cleanText(raw?.title, 255);
+  const title = cleanText(raw?.title, 255) || `SKU 图片 · ${identity.productId}`;
   const images = sanitizeImages(raw?.images).slice(0, 20).map(image => image.url);
-  if (!title || !images.length) throw new ApiError("未读取到商品图片", 400, "INVALID_PRINT_SOURCE");
+  if (!images.length) throw new ApiError("未读取到 SKU 图片", 400, "INVALID_PRINT_SOURCE");
   const auth = await readAuth();
   if (!auth) throw new ApiError("请先登录赫逸印花采集插件", 401, "AUTH_REQUIRED");
-  const product = raw?.product ? sanitizeCapture({...raw.product, sourceUrl: source.href}, platform) : null;
-  const result = await createPrintSource({sourceUrl: source.href, title, images,
-    ...(product ? {product} : {})});
+  const result = await createPrintSource({sourceUrl: source.href, title, images});
   if (!/^[a-f0-9-]{36}$/i.test(result?.id || "")) throw new ApiError("平台没有返回采集编号", 502, "INVALID_RESPONSE");
   await chrome.tabs.create({url: `${auth.baseUrl}/${printRoute}?capture=${encodeURIComponent(result.id)}`, active: true});
   return {id: result.id};

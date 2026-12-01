@@ -62,6 +62,8 @@ public class ProductPublishWorkflowService {
     @org.springframework.beans.factory.annotation.Autowired
     private ProductListingLogisticsService listingLogistics;
     @org.springframework.beans.factory.annotation.Autowired
+    private ProductListingWarehouseService listingWarehouses;
+    @org.springframework.beans.factory.annotation.Autowired
     private ProductMainImageTemplateService mainImageTemplates;
     @org.springframework.beans.factory.annotation.Autowired
     private ProductCaptureTemplateService captureTemplates;
@@ -103,6 +105,7 @@ public class ProductPublishWorkflowService {
         body.remove("exchangeRateSnapshot"); // Server-owned immutable quote; never trust a browser rate.
         body.remove("listingTemplateSnapshot");
         body.remove("listingLogisticsSnapshot");
+        body.remove(ProductPrintListingProfile.SNAPSHOT);
         if (!confirmed(body.get("confirmed"))) {
             throw badRequest("一键上传前必须明确提交 confirmed=true");
         }
@@ -125,6 +128,11 @@ public class ProductPublishWorkflowService {
         if (sameKey != null) {
             body.put("executionMode", executionMode(sameKey));
             var savedRequest = request(sameKey);
+            var savedOffer = ProductPrintListingProfile.selected(savedRequest, objectMapper);
+            if (savedOffer != null) {
+                savedOffer.apply(body, objectMapper);
+                if (savedRequest.containsKey("warehouseId")) body.put("warehouseId", savedRequest.get("warehouseId"));
+            }
             if (savedRequest.containsKey(ProductPrintImagePlan.SNAPSHOT))
                 body.put(ProductPrintImagePlan.SNAPSHOT, savedRequest.get(ProductPrintImagePlan.SNAPSHOT));
             var template = ProductListingTemplateService.snapshotFrom(savedRequest);
@@ -151,6 +159,25 @@ public class ProductPublishWorkflowService {
         ProductCapture capture = captureDetail.capture();
         String initialStep = initialStep(capture.getStatus());
         String printTemplate = ProductPrintProductionService.templateId(capture, objectMapper);
+        String storedShopId = storedShopId(requestedShopId, executionMode);
+        Shop targetShop = storedShopId == null ? null : validateShop(principal.organizationId(), storedShopId, destination);
+        var profiles = ProductPrintListingProfile.profiles(capture, objectMapper);
+        ProductPrintListingProfile offer = null;
+        if (!profiles.isEmpty()) {
+            if (!printDirect) throw badRequest("请从采集链接的开始上架入口发布套版商品");
+            String targetPlatform = "TIKTOK".equals(destination) ? "TIKTOK_SHOP" : destination;
+            String region = targetShop == null ? null : targetShop.getRegion();
+            offer = profiles.stream().filter(profile -> targetPlatform.equals(profile.platform())
+                            && (targetShop == null ? profile.missing().isEmpty() : profile.region().equalsIgnoreCase(region)))
+                    .findFirst().orElseThrow(() -> badRequest("采集模板缺少 " + targetPlatform
+                            + (region == null ? "" : " · " + region) + " 的上架资料"));
+            offer.apply(body, objectMapper);
+            if ("TIKTOK_SHOP".equals(targetPlatform) && targetShop != null && listingWarehouses != null) {
+                String warehouseId = listingWarehouses.config(principal.organizationId(), storedShopId, capture.getDataModule(),
+                        printTemplate).warehouseId();
+                if (!warehouseId.isBlank()) body.put("warehouseId", warehouseId);
+            }
+        }
         ProductPrintImagePlan printPlan = null;
         if (printDirect) {
             if (printTemplate.isEmpty()) throw badRequest("只有印花套版商品可使用直接上架");
@@ -160,7 +187,9 @@ public class ProductPublishWorkflowService {
             if (MODE_LIVE.equals(executionMode)) {
                 initialStep = "STYLE_IMAGES";
                 var poster = mainImageTemplates.currentForCapture(printTemplate, principal.organizationId());
-                var style = captureTemplates.printStyle(printTemplate, principal.organizationId());
+                var style = offer == null ? captureTemplates.printStyle(printTemplate, principal.organizationId())
+                        : objectMapper.convertValue(objectMapper.readTree(capture.getRawData()).path(ProductPrintListingProfile.STYLE),
+                                ProductCaptureTemplateService.VariantView.class);
                 printPlan = ProductPrintImagePlan.create(captureDetail, poster, style,
                         ProductPublicationSkuNaming.style(body.get(ProductPublicationSkuNaming.FIELD)), objectMapper);
                 body.put(ProductPrintImagePlan.SNAPSHOT, objectMapper.convertValue(printPlan, new TypeReference<Map<String, Object>>() {}));
@@ -175,7 +204,9 @@ public class ProductPublishWorkflowService {
             var variants = printPlan == null ? List.<ProductPrintImagePlan.Variant>of() : printPlan.slots().stream()
                     .flatMap(slot -> slot.variants().stream()).toList();
             var sourceStocks = new LinkedHashMap<String, Integer>();
-            captureDetail.skus().forEach(sku -> sourceStocks.put(sku.getSkuKey(), sku.getStock()));
+            Integer configuredStock = offer == null ? null : offer.stock();
+            captureDetail.skus().forEach(sku -> sourceStocks.put(sku.getSkuKey(),
+                    configuredStock == null ? sku.getStock() : configuredStock));
             var skuStocks = new LinkedHashMap<String, Integer>();
             if (variants.isEmpty()) skuStocks.putAll(sourceStocks);
             else variants.forEach(variant -> skuStocks.put(variant.key(), sourceStocks.get(variant.offerKey())));
@@ -193,10 +224,6 @@ public class ProductPublishWorkflowService {
         if (styleTemplateId != null) {
             requireAuthority(principal, "product:edit", "当前账号没有主图生成权限");
             mainImageTemplates.current(styleTemplateId, principal);
-        }
-        String storedShopId = storedShopId(requestedShopId, executionMode);
-        if (storedShopId != null) {
-            validateShop(principal.organizationId(), storedShopId, destination);
         }
         if (Boolean.TRUE.equals(body.get("autoConvertPrice")) && MODE_LIVE.equals(executionMode)) {
             if (body.containsKey("publishPrice")) throw badRequest("自动换算不能同时指定统一售价");
@@ -337,7 +364,7 @@ public class ProductPublishWorkflowService {
         return null;
     }
 
-    private void validateShop(String organizationId, String shopId, String destination) {
+    private Shop validateShop(String organizationId, String shopId, String destination) {
         String shopPlatform = "TIKTOK".equals(destination) ? "TIKTOK_SHOP" : destination;
         Shop shop = shopMapper.selectOne(new LambdaQueryWrapper<Shop>()
                 .eq(Shop::getId, shopId)
@@ -350,6 +377,7 @@ public class ProductPublishWorkflowService {
         if (!"ACTIVE".equals(shop.getStatus())) {
             throw new BusinessException(HttpStatus.CONFLICT, "目标店铺授权已失效，请重新授权");
         }
+        return shop;
     }
 
     private String initialStep(String captureStatus) {

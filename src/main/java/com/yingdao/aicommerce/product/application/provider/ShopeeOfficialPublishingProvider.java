@@ -133,6 +133,7 @@ public class ShopeeOfficialPublishingProvider implements ProductPublishingProvid
             images = styleGallery;
             if (hasPrintColorImages) allSkus = mainImageAssets.assignPrintColorImages(allSkus, styleGallery);
         }
+        allSkus = com.yingdao.aicommerce.product.application.ProductPrintListingProfile.applyOffer(allSkus, request, objectMapper);
         if (client.isSandboxEnvironment() && printProduction && allSkus.size() > 50) {
             throw conflict("Shopee 沙盒最多上传 50 个规格，请减少颜色或尺码后重试");
         }

@@ -120,6 +120,7 @@ public class TikTokShopOfficialPublishingProvider implements ProductPublishingPr
             images = styleGallery;
             if (hasPrintColorImages) skus = mainImageAssets.assignPrintColorImages(skus, styleGallery);
         }
+        skus = com.yingdao.aicommerce.product.application.ProductPrintListingProfile.applyOffer(skus, request, objectMapper);
         rejectDryRunImages(images);
         int stock = requiredStock(request);
         String categoryId = requiredText(request, "categoryId",

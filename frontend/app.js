@@ -7560,10 +7560,21 @@ async function submitProductBulkUpload(event) {
       let capture = productCapturePayload(result.data);
       if (capture?.id !== item.captureId) throw Error('商品详情读取失败，请重试');
       const targetShop = crossPlatformPublishShops().find(shop => String(shop.id) === item.shopId);
-      const platform = normalizedMarketplacePlatform(targetShop?.platform || item.payload?.destinationPlatform || 'SHOPEE');
+      const profiles = capture.rawData?.printListingProfiles;
+      const fromTemplate = Array.isArray(profiles) && profiles.length > 0;
+      const platform = normalizedMarketplacePlatform(targetShop?.platform || item.payload?.destinationPlatform
+        || (fromTemplate ? profiles.find(profile => profile.title && profile.price && profile.stock != null && profile.categoryId)?.platform : null)
+        || 'SHOPEE');
       const base = {confirmed: true, destinationPlatform: platform, shopId: item.shopId, idempotencyKey: item.idempotencyKey,
         ...ProductBulkUpload.stylePayload(item),
         ...(item.sizeChartImageKey ? {sizeChartImageKey:item.sizeChartImageKey} : {})};
+      if (fromTemplate) {
+        if (marketplaceIntegrationStatus.livePublishingEnabled && !targetShop) {
+          const savedShop = marketplaceShops.find(shop => String(shop.id) === item.shopId);
+          throw Error(savedShop?.status === 'TOKEN_EXPIRED' ? '店铺授权已过期，请重新授权' : '目标店铺当前不可发布，请检查店铺授权');
+        }
+        return {...base, printDirectListing: true};
+      }
       let payload = base;
       if (marketplaceIntegrationStatus.livePublishingEnabled) {
         if (!targetShop) {
