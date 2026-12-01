@@ -91,7 +91,7 @@
   <link rel="stylesheet" href="/commerce-artwork-library.css?v=artwork-library-20260916-1">
   <link rel="stylesheet" href="/commerce-motion.css?v=workbench-layout-20260921">
   <link rel="stylesheet" href="/product-bulk-history.css?v=20261123-print-task-list-1">
-  <link rel="stylesheet" href="/product-print-capture.css?v=20261123-capture-disclosure-4">
+  <link rel="stylesheet" href="/product-print-capture.css?v=20261201-native-upload">
   <link rel="stylesheet" href="/product-capture-templates.css?v=20261130-listing-tabs">
   <link rel="stylesheet" href="/product-main-image-styles.css?v=20261123-print-listing-images-1">
   <link rel="stylesheet" href="/knowledge-workspace.css?v=20260923-3">
@@ -970,11 +970,13 @@
                 <header class="pc-preview-heading">
                   <h2 id="pc-library-heading"><button id="pc-recent-toggle" type="button" aria-expanded="true" aria-controls="pc-capture-panel">图片记录</button></h2>
                   <div class="pc-tools">
-                    <button id="pc-upload" class="quiet-button" type="button">上传图片</button>
+                    <label class="quiet-button pc-upload-picker">
+                      上传图片
+                      <input id="pc-upload-files" type="file" accept="image/png,image/jpeg,image/webp" multiple>
+                    </label>
                     <button id="pc-refresh-recent" class="quiet-button" type="button">刷新</button>
                   </div>
                 </header>
-                <input id="pc-upload-files" type="file" accept="image/png,image/jpeg,image/webp" multiple hidden>
                 <p id="pc-upload-status" class="pc-status" role="status" hidden></p>
                 <button id="pc-current-capture" class="quiet-button pc-recent-row" type="button" aria-current="true" aria-expanded="true" aria-controls="pc-capture-panel" title="收起商品详情" hidden>
                   <span id="pc-current-capture-title"></span>
@@ -2242,7 +2244,7 @@
   <script src="/incremental-charts.js?v=20261021-1" defer></script>
   <script src="/video-direct-downloads.js?v=20261102-direct-download-1" defer></script>
   <script src="/app.js?v=20261130-print-inputs" defer></script>
-  <script src="/product-print-capture.js?v=20261130-print-handoff" defer></script>
+  <script src="/product-print-capture.js?v=20261201-native-upload" defer></script>
   <script src="/product-capture-templates.js?v=20261130-platform-sync" defer></script>
   <script src="/product-main-image-styles.js?v=20261123-capture-1" defer></script>
   <script src="/hr-desktop-bridge.js?v=20261019-94383ea9f5cb" defer></script>

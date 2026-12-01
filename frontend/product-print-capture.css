@@ -26,6 +26,27 @@
 .pc-workspace select { min-width: 0; width: 100%; font: inherit; }
 .pc-preview-heading button { flex-shrink: 0; white-space: nowrap; }
 .pc-workspace button:disabled { opacity: .55; cursor: default; }
+.pc-workspace .pc-upload-picker {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.pc-upload-picker input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.pc-upload-picker:has(input:focus-visible) { outline: 2px solid var(--ink); outline-offset: 2px; }
+.pc-upload-picker:has(input:disabled) { opacity: .55; }
+.pc-upload-picker input:disabled { cursor: default; }
 .pc-workspace .pc-status { margin-top: 10px; color: var(--muted); line-height: 1.6; }
 .pc-workspace .pc-status[data-error] { color: var(--danger, var(--ink)); }
 .pc-workspace .pc-title { margin: 14px 0 10px; font-weight: 600; overflow-wrap: anywhere; }

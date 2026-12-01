@@ -52,7 +52,7 @@
       input.closest('label').toggleAttribute('data-extracted', Boolean(saved));
     });
     get('recent').querySelectorAll('button').forEach(button => { button.disabled = busy; });
-    get('upload').disabled = busy || Boolean(preparation);
+    get('upload-files').disabled = busy || Boolean(preparation);
     get('produce').disabled = busy || Boolean(preparation) || templatesLoading
       || canvas.hidden || canvas.dataset.preview !== 'composition';
     get('refresh-results').disabled = busy || !capture;
@@ -795,7 +795,6 @@
   }
   get('search').addEventListener('input', renderRecent);
   get('refresh-recent').addEventListener('click', loadRecent);
-  get('upload').addEventListener('click', () => get('upload-files').click());
   get('upload-files').addEventListener('change', async event => {
     const files = Array.from(event.target.files);
     event.target.value = '';

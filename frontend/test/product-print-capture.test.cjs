@@ -393,6 +393,12 @@ test('image upload reopens the same extraction workspace and waits for paid conf
   const app = await workspace(t, result);
   const {get, window} = app;
   const input = get('upload-files');
+  get('recent-toggle').click();
+  assert.equal(get('capture-panel').hidden, true);
+  assert.equal(get('capture-panel').contains(input), false);
+  assert.equal(input.hidden, false);
+  assert.equal(input.labels[0].textContent.trim(), '上传图片');
+  assert.equal(input.disabled, false);
   Object.defineProperty(input, 'files', {value:[new window.File(['image'], 'print.png', {type:'image/png'})]});
   input.dispatchEvent(new window.Event('change'));
   await flush();
@@ -421,12 +427,13 @@ test('uploading files reserves the workspace until the new capture is loaded', a
   input.dispatchEvent(new window.Event('change'));
   assert.equal(get('extract').disabled, true);
   assert.equal(get('produce').disabled, true);
+  assert.equal(input.disabled, true);
   get('extract').click();
   get('produce').click();
   finishUpload();
   await flush();
   assert.equal(get('current-capture-title').textContent, '新款');
-  assert.equal(get('upload').disabled, false);
+  assert.equal(input.disabled, false);
   assert.equal(get('confirm-model').checked, false);
   assert.equal(app.submissions.length, 0);
   assert.equal(app.drafts.length, 0);
