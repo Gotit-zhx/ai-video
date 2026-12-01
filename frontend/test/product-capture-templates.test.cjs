@@ -48,13 +48,19 @@ async function workspace(t, store, canEdit = true) {
   const tiktok = get('#ct-listing-tab-tiktok');
   const panel = tab => document.getElementById(tab.getAttribute('aria-controls'));
   const title = tab => panel(tab).querySelector('input[maxlength="255"]');
+  const region = tab => panel(tab).querySelector('.ct-listing-region');
   const visible = () => [...root.querySelectorAll('[role="tabpanel"]:not([hidden])')];
   const input = (node, value) => {
     node.value = value;
     node.dispatchEvent(new window.Event('input', { bubbles: true }));
   };
   const key = (tab, name) => tab.dispatchEvent(new window.KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true }));
-  return { document, writes, get, shopee, tiktok, panel, title, visible, input, key };
+  const chooseRegion = (tab, value) => {
+    const select = region(tab);
+    select.value = value;
+    select.dispatchEvent(new window.Event('change', { bubbles: true }));
+  };
+  return { document, writes, get, shopee, tiktok, panel, title, region, visible, input, key, chooseRegion };
 }
 
 test('capture template shows one platform and saves both platforms together after switching', async t => {
@@ -90,25 +96,61 @@ test('capture template shows one platform and saves both platforms together afte
   assert.equal(reopened.title(reopened.tiktok).value, 'Updated TikTok shirt');
 });
 
-test('add and remove affect the selected platform and read-only users can switch tabs', async t => {
-  const store = { template: storedTemplate() };
+test('the station picker configures one site per platform and edits the existing site in place', async t => {
+  const template = storedTemplate();
+  template.variants[0].listingProfiles.pop();
+  const store = { template };
   const h = await workspace(t, store);
+  assert.equal(h.get('#ct-add-listing-profile'), null);
   h.tiktok.click();
-  h.get('#ct-add-listing-profile').click();
-  const rows = h.panel(h.tiktok).querySelectorAll('.ct-listing-profile');
-  assert.equal(rows.length, 2);
-  assert.equal(h.panel(h.shopee).querySelectorAll('.ct-listing-profile').length, 1);
-  assert.equal(h.document.activeElement, rows[1].querySelector('select'));
-  assert.equal(h.document.activeElement.value, 'PH');
-  rows[0].querySelector(':scope > button').click();
+  assert.equal(h.region(h.tiktok).value, '');
+  assert.equal(h.title(h.tiktok), null);
   h.get('#ct-save').click();
   await new Promise(setImmediate);
-  assert.deepEqual(h.writes[0].variants[0].listingProfiles.map(({ platform, region }) => [platform, region]),
-    [['SHOPEE', 'PH'], ['TIKTOK_SHOP', 'PH']]);
+  assert.equal(h.writes.length, 0);
+
+  h.chooseRegion(h.tiktok, 'MY');
+  assert.equal(h.document.activeElement, h.title(h.tiktok));
+  h.input(h.title(h.tiktok), 'New TikTok shirt');
+  h.chooseRegion(h.tiktok, 'TH');
+  assert.equal(h.panel(h.tiktok).querySelectorAll('.ct-listing-profile').length, 1);
+  h.get('#ct-save').click();
+  await new Promise(setImmediate);
+  assert.deepEqual(h.writes[0].variants[0].listingProfiles.map(({ platform, region, title }) => [platform, region, title]),
+    [['SHOPEE', 'PH', 'Shopee shirt'], ['TIKTOK_SHOP', 'TH', 'New TikTok shirt']]);
+
+  h.panel(h.tiktok).querySelector('.ct-listing-profile > button').click();
+  assert.equal(h.region(h.tiktok).value, '');
+  assert.equal(h.document.activeElement, h.region(h.tiktok));
+  h.get('#ct-save').click();
+  await new Promise(setImmediate);
+  assert.deepEqual(h.writes[1].variants[0].listingProfiles.map(({ platform }) => platform), ['SHOPEE']);
+});
+
+test('existing multiple sites stay stored and can be viewed individually, including in read-only mode', async t => {
+  const store = { template: storedTemplate() };
+  store.template.variants[0].listingProfiles.push({
+    platform: 'TIKTOK_SHOP', region: 'TH', title: 'Thai TikTok shirt', price: 399, stock: 4, attributes: []
+  });
+  const h = await workspace(t, store);
+  h.tiktok.click();
+  assert.deepEqual([...h.region(h.tiktok).options].map(option => option.value), ['MY', 'TH']);
+  h.chooseRegion(h.tiktok, 'TH');
+  assert.equal(h.title(h.tiktok).value, 'Thai TikTok shirt');
+  assert.equal(h.panel(h.tiktok).querySelectorAll('.ct-listing-profile').length, 1);
+  assert.equal(h.document.activeElement, h.region(h.tiktok));
+  h.input(h.title(h.tiktok), 'Updated Thai TikTok shirt');
+  h.get('#ct-save').click();
+  await new Promise(setImmediate);
+  assert.deepEqual(h.writes[0].variants[0].listingProfiles.map(({ platform, region, title }) => [platform, region, title]),
+    [['SHOPEE', 'PH', 'Shopee shirt'], ['TIKTOK_SHOP', 'MY', 'TikTok shirt'], ['TIKTOK_SHOP', 'TH', 'Updated Thai TikTok shirt']]);
 
   const readOnly = await workspace(t, store, false);
   readOnly.tiktok.click();
   assert.deepEqual(readOnly.visible(), [readOnly.panel(readOnly.tiktok)]);
+  assert.equal(readOnly.region(readOnly.tiktok).disabled, false);
+  readOnly.chooseRegion(readOnly.tiktok, 'TH');
+  assert.equal(readOnly.title(readOnly.tiktok).value, 'Updated Thai TikTok shirt');
   assert.equal(readOnly.title(readOnly.tiktok).disabled, true);
-  assert.equal(readOnly.get('#ct-add-listing-profile').disabled, true);
+  assert.equal(readOnly.writes.length, 0);
 });
