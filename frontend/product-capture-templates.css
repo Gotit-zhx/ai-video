@@ -100,8 +100,10 @@
   #capture-template-workspace .ct-size-row button { grid-column: 3; grid-row: 1; }
 }
 #capture-template-workspace .ct-empty-list{padding:18px 5px;color:var(--muted);font-size:12px}
-#capture-template-workspace .ct-listing-profile { border-bottom: 1px solid var(--line); padding: 10px 0; }
-#capture-template-workspace .ct-listing-profile summary { cursor: pointer; font-weight: 600; padding: 8px 0; }
+#capture-template-workspace .ct-listing-section { padding: 18px 0; border-bottom: 1px solid var(--line); container-type: inline-size; }
+#capture-template-workspace .ct-listing-profile { padding-top: 12px; }
+#capture-template-workspace .ct-listing-profile + .ct-listing-profile { margin-top: 12px; border-top: 1px solid var(--line); }
+#capture-template-workspace .ct-listing-profile-title { margin: 0; font-size: 13px; font-weight: 600; }
 #capture-template-workspace .ct-listing-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding: 8px 0 12px; }
 #capture-template-workspace .ct-listing-wide, #capture-template-workspace .ct-listing-category { grid-column: 1 / -1; }
 #capture-template-workspace .ct-listing-field { display: grid; gap: 5px; min-width: 0; font-size: 12px; color: var(--muted); }

@@ -92,7 +92,7 @@
   <link rel="stylesheet" href="/commerce-motion.css?v=workbench-layout-20260921">
   <link rel="stylesheet" href="/product-bulk-history.css?v=20261123-print-task-list-1">
   <link rel="stylesheet" href="/product-print-capture.css?v=20261123-capture-disclosure-4">
-  <link rel="stylesheet" href="/product-capture-templates.css?v=20261130-print-inputs">
+  <link rel="stylesheet" href="/product-capture-templates.css?v=20261130-listing-top">
   <link rel="stylesheet" href="/product-main-image-styles.css?v=20261123-print-listing-images-1">
   <link rel="stylesheet" href="/knowledge-workspace.css?v=20260923-3">
     <link rel="stylesheet" href="/finance-workspace.css?v=20261123-direct-entry-1">
@@ -1060,6 +1060,13 @@
 <div id="ct-toast" role="status" aria-live="polite" hidden></div>
 <div class="ct-workspace"><aside class="ct-template-rail"><div class="ct-rail-heading"><h2>我的模板 <span id="ct-template-count"></span></h2></div><label class="ct-search"><span data-icon="search"></span><input id="ct-search" type="search" placeholder="搜索模板" aria-label="搜索模板"></label><div id="ct-template-list" class="ct-template-list"></div><button id="ct-load-more-templates" class="ct-rail-more" hidden>加载更多</button></aside>
 <section class="ct-editor" aria-label="模板编辑"><header class="ct-editor-heading"><div><h2 id="ct-editor-title"></h2><span id="ct-save-state" role="status">未保存</span></div><button id="ct-save" class="ct-primary"><span data-icon="check"></span>保存</button></header>
+<section class="ct-listing-section" aria-labelledby="ct-listing-profile-heading">
+  <div class="ct-field-heading">
+    <h3 id="ct-listing-profile-heading">上架资料</h3>
+    <button id="ct-add-listing-profile" class="ct-text-button" type="button"><span data-icon="plus"></span>添加平台站点</button>
+  </div>
+  <div id="ct-listing-profiles"></div>
+</section>
 <div class="ct-template-info"><label>模板名称<input id="ct-template-name" maxlength="50" placeholder="例如：基础圆领 T 恤"></label><label>模板说明 <span class="ct-optional">选填</span><input id="ct-template-description" maxlength="160" placeholder="适用商品或用途"></label></div>
 <div class="ct-section-heading"><h3>商品款式</h3></div>
 
@@ -1071,13 +1078,6 @@
     <button id="ct-add-size" class="ct-text-button" type="button"><span data-icon="plus"></span>添加尺码</button>
   </div>
   <div id="ct-sizes"></div>
-</section>
-<section class="ct-size-section" aria-labelledby="ct-listing-profile-heading">
-  <div class="ct-field-heading">
-    <h3 id="ct-listing-profile-heading">上架资料</h3>
-    <button id="ct-add-listing-profile" class="ct-text-button" type="button"><span data-icon="plus"></span>添加平台站点</button>
-  </div>
-  <div id="ct-listing-profiles"></div>
 </section>
 <section id="ct-main-style-host" class="ct-settings-section" aria-label="主图风格模板"></section>
 <section id="ct-listing-host" class="ct-settings-section listing-template-dialog" aria-labelledby="listing-template-title"></section>
@@ -2237,7 +2237,7 @@
   <script src="/video-direct-downloads.js?v=20261102-direct-download-1" defer></script>
   <script src="/app.js?v=20261130-print-inputs" defer></script>
   <script src="/product-print-capture.js?v=20261130-print-inputs" defer></script>
-  <script src="/product-capture-templates.js?v=20261130-print-inputs" defer></script>
+  <script src="/product-capture-templates.js?v=20261130-listing-top" defer></script>
   <script src="/product-main-image-styles.js?v=20261123-capture-1" defer></script>
   <script src="/hr-desktop-bridge.js?v=20261019-94383ea9f5cb" defer></script>
   <script src="/hr-onboarding.js?v=20261021-incremental-1" defer></script>

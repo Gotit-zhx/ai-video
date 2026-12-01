@@ -232,17 +232,16 @@
     return select;
   }
 
-  function drawListingProfiles(openIndex = 0) {
+  function drawListingProfiles() {
     const container = $('listing-profiles');
     const profiles = active().listingProfiles ||= [];
     container.replaceChildren();
     if (!profiles.length) container.append(el('p', 'empty-list', '暂无上架资料'));
     profiles.forEach((profile, index) => {
-      const panel = el('details', 'listing-profile');
-      panel.open = index === openIndex;
-      const summary = el('summary');
-      const heading = () => { summary.textContent = platforms[profile.platform] + ' · ' + markets[profile.region]; };
-      heading();
+      const panel = el('div', 'listing-profile');
+      const heading = el('h4', 'listing-profile-title');
+      const updateHeading = () => { heading.textContent = platforms[profile.platform] + ' · ' + markets[profile.region]; };
+      updateHeading();
       const grid = el('div', 'listing-grid');
       const platform = profileSelect(platforms, profile.platform);
       const region = profileSelect(markets, profile.region);
@@ -261,7 +260,7 @@
       function targetChanged() {
         profile.platform = platform.value;
         profile.region = region.value;
-        heading();
+        updateHeading();
         priceLabel.firstChild.textContent = '售价 · ' + currencies[profile.region];
         categories.hidden = true;
         setNotice('请核对该站点的售价、类目、品牌和属性。');
@@ -327,7 +326,7 @@
         const remove = el('button', 'text-button', '删除');
         remove.type = 'button';
         remove.setAttribute('aria-label', `删除第 ${position + 1} 项属性`);
-        remove.onclick = () => { profile.attributes.splice(position, 1); changed(); drawListingProfiles(index); };
+        remove.onclick = () => { profile.attributes.splice(position, 1); changed(); drawListingProfiles(); };
         row.append(profileField('属性编号', id), profileField('值编号（多项用逗号分隔）', value),
           profileField('或填自定义值', custom), remove);
         attributes.append(row);
@@ -336,7 +335,7 @@
         const list = profile.attributes ||= [];
         if (list.length >= 40) { toast('最多配置 40 个类目属性'); return; }
         list.push({id:'', values:[]});
-        drawListingProfiles(index);
+        drawListingProfiles();
         $('listing-profiles').children[index].querySelector('.ct-listing-attribute:last-child input').focus();
       };
       const removeProfile = el('button', 'text-button', '删除此站点');
@@ -344,10 +343,10 @@
       removeProfile.onclick = () => {
         profiles.splice(index, 1);
         changed();
-        drawListingProfiles(Math.max(0, index - 1));
+        drawListingProfiles();
         $('add-listing-profile').focus();
       };
-      panel.append(summary, grid, attributes, removeProfile);
+      panel.append(heading, grid, attributes, removeProfile);
       container.append(panel);
     });
     lockControls();
@@ -361,7 +360,7 @@
     if (!available) { toast('已添加全部平台站点'); return; }
     profiles.push({...available, title:'', price:null, stock:null, categoryId:'', brandId:'', brandName:'', attributes:[]});
     changed();
-    drawListingProfiles(profiles.length - 1);
+    drawListingProfiles();
     $('listing-profiles').lastElementChild.querySelector('select').focus();
   };
 
