@@ -21,28 +21,33 @@ import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 
-record PrintSkuMatrix(List<ProductCaptureSku> skus, List<ProductCaptureImage> gallery) {
-    static PrintSkuMatrix create(ProductCapture capture) {
+record PrintSkuMatrix(List<ProductCaptureSku> skus, List<ProductCaptureImage> gallery, int sizesPerColor) {
+    private record Color(String name, String code) {}
+
+    static PrintSkuMatrix create(ProductCapture capture, boolean fullMatrix) {
+        var colors = new ArrayList<>(List.of(new Color("Red", "RD"), new Color("Black", "BK")));
+        if (fullMatrix) colors.addAll(List.of(new Color("White", "WH"), new Color("Gray", "GY"), new Color("Brown", "BR")));
+        var sizes = fullMatrix ? List.of("S", "M", "L", "XL", "2XL", "3XL") : List.of("S", "M", "L");
         ObjectMapper json = new ObjectMapper();
         var skus = new ArrayList<ProductCaptureSku>();
         var images = new ArrayList<ProductCaptureImage>();
         images.add(image(capture, "main", "MAIN", 0, "{}"));
-        for (String color : List.of("Red", "Black")) {
+        for (Color color : colors) {
             var variants = new ArrayList<Map<String, Object>>();
-            for (String size : List.of("S", "M", "L")) {
-                String code = "A01-" + ("Red".equals(color) ? "RD" : "BK") + "-" + size + "-8F3A6C2D";
+            for (String size : sizes) {
+                String code = "A01-" + color.code() + "-" + size + "-8F3A6C2D";
                 var attributes = new LinkedHashMap<String, String>();
-                attributes.put("Color", color);
+                attributes.put("Color", color.name());
                 attributes.put("Size", size);
                 skus.add(new ProductCaptureSku(capture.getOrganizationId(), capture.getId(), code, code, code,
-                        color + " / " + size, new BigDecimal("20"), new BigDecimal("20"), 8,
+                        color.name() + " / " + size, new BigDecimal("20"), new BigDecimal("20"), 8,
                         "https://source.invalid/composite.png", "COMMERCE_GENERATED", json.writeValueAsString(attributes),
                         "{}", skus.size()));
-                variants.add(Map.of("key", code, "sku", code, "color", color, "size", size, "attributes", attributes));
+                variants.add(Map.of("key", code, "sku", code, "color", color.name(), "size", size, "attributes", attributes));
             }
-            images.add(image(capture, color, "VARIANT", images.size(), json.writeValueAsString(Map.of("printVariants", variants))));
+            images.add(image(capture, color.name(), "VARIANT", images.size(), json.writeValueAsString(Map.of("printVariants", variants))));
         }
-        return new PrintSkuMatrix(List.copyOf(skus), List.copyOf(images));
+        return new PrintSkuMatrix(List.copyOf(skus), List.copyOf(images), sizes.size());
     }
 
     ProductMainImageAssets imageAssets(ProductCapture capture) {

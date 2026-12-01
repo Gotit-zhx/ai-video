@@ -216,3 +216,20 @@
 .product-bulk-listing-steps [data-done] { color: var(--ink); }
 .product-bulk-listing-steps [aria-current="step"] { font-weight: 600; }
 .product-bulk-listing-steps [data-done]::before { background: currentColor; }
+
+#product-bulk-print-preview {
+  margin: 16px 0;
+  padding: 14px 0;
+  border-block: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+#product-bulk-print-preview h3 { margin: 0 0 10px; font-size: 15px; }
+#product-bulk-print-preview-retry { margin-top: 8px; }
+.bulk-preview-shops { display: grid; gap: 6px; margin: 0 0 14px; padding: 0; list-style: none; }
+.bulk-preview-shops li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; }
+.bulk-preview-skus { width: 100%; border-collapse: collapse; font-size: 13px; }
+.bulk-preview-skus caption { padding: 0 0 6px; text-align: left; font-weight: 600; }
+.bulk-preview-skus th, .bulk-preview-skus td { padding: 6px 8px; text-align: left; border-top: 1px solid var(--line); }
+.bulk-preview-skus thead th { color: var(--muted); font-weight: 500; }
+.bulk-preview-skus th:first-child { padding-left: 0; }
+.bulk-preview-skus th:last-child, .bulk-preview-skus td:last-child { padding-right: 0; text-align: right; white-space: nowrap; }

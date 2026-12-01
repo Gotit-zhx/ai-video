@@ -1,5 +1,19 @@
 (function (root) {
   'use strict';
+  function printSkuGroups(rows) {
+    if (!Array.isArray(rows) || !rows.length) throw Error('草稿中没有可上架的 SKU，请检查模板规格。');
+    const colors = new Map(), codes = new Set();
+    for (const row of rows) {
+      const code = String(row?.sku || '').trim();
+      if (!code || codes.has(code)) throw Error('草稿中的 SKU 编码缺失或重复，请检查模板规格。');
+      codes.add(code);
+      const color = String(row.color || '').trim();
+      if (!colors.has(color)) colors.set(color, []);
+      colors.get(color).push(String(row.size || '').trim());
+    }
+    return {skuCount: rows.length, colors: Array.from(colors, ([color, sizes]) => ({color, sizes}))};
+  }
+
   function plan(items, shopId, key) {
     const shops = [...new Set((Array.isArray(shopId) ? shopId : [shopId]).filter(Boolean))];
     if (!items.length || !shops.length || !key) throw Error('请选择商品和目标店铺');
@@ -20,7 +34,7 @@
       .map(item=>{
         const source = items.find(capture=>capture.captureId === item.captureId && capture.sizeChartImageKey)
           || captures.find(capture=>capture.captureId === item.captureId);
-        return {...item,...stylePayload(source),...(source.sizeChartImageKey ? {sizeChartImageKey:source.sizeChartImageKey} : {}),
+        return {...item,...copyItemSettings(source),...(source.sizeChartImageKey ? {sizeChartImageKey:source.sizeChartImageKey} : {}),
           ...(source.thumbnailUrl ? {thumbnailUrl:source.thumbnailUrl} : {})};
       });
     return retained.length === items.length && !added.length ? items : [...retained,...added];
@@ -51,10 +65,13 @@
     if (!items.some(item => canChangeShop(item) && item.shopId !== shopId)) return items;
     return items.map((item, index) => canChangeShop(item) && item.shopId !== shopId
       ? {captureId: item.captureId, title: item.title, shopId, status: 'WAITING', idempotencyKey: `${key}-${index}`,
-        ...stylePayload(item),
+        ...copyItemSettings(item),
         ...(item.thumbnailUrl ? {thumbnailUrl:item.thumbnailUrl} : {}),
         ...(item.sizeChartImageKey ? {sizeChartImageKey:item.sizeChartImageKey} : {})}
       : item);
+  }
+  function copyItemSettings(item) {
+    return {...stylePayload(item), ...(item.printTemplateOnly === true ? {printTemplateOnly: true} : {})};
   }
   function stylePayload(item) {
     const id = item?.mainImageStyleTemplateId;
@@ -78,7 +95,7 @@
     if (!key) throw Error('缺少任务编号');
     return items.map((item, index) => canChangeShop(item) && (item.mainImageStyleTemplateId || '') !== (templateId || '')
       ? {captureId: item.captureId, title: item.title, shopId: item.shopId, thumbnailUrl: item.thumbnailUrl,
-        status: 'WAITING', idempotencyKey: `${key}-${index}`, ...stylePayload({...item, mainImageStyleTemplateId: templateId}),
+        status: 'WAITING', idempotencyKey: `${key}-${index}`, ...copyItemSettings({...item, mainImageStyleTemplateId: templateId}),
         ...(item.sizeChartImageKey ? {sizeChartImageKey:item.sizeChartImageKey} : {})}
       : item);
   }
@@ -262,7 +279,7 @@
     await Promise.all(Array.from({ length: Math.min(count, items.length) }, () => worker()));
     if (fatalError) throw fatalError;
   }
-  const api = { plan, canChangeShop, canRepairSizeChart, repairSizeChart, changeShop, changeShops, stylePayload, changeStyle, merchantStyle, changeMerchantStyle, submit, withDeadline, retryRead, isRetryableReadError };
+  const api = { printSkuGroups, plan, canChangeShop, canRepairSizeChart, repairSizeChart, changeShop, changeShops, stylePayload, changeStyle, merchantStyle, changeMerchantStyle, submit, withDeadline, retryRead, isRetryableReadError };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.ProductBulkUpload = api;
 })(typeof window === 'undefined' ? globalThis : window);

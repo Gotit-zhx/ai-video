@@ -126,26 +126,27 @@ class ShopeeProductVideoPublicationTest {
     }
 
     @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
-    void oneV2ItemGetsSixModelsBeforeActivation(boolean useAiTitle) {
+    @org.junit.jupiter.params.provider.CsvSource({"false,6", "true,6", "false,30"})
+    void oneV2ItemGetsAllModelsBeforeFirstActivation(boolean useAiTitle, int skuCount) {
         ProductCapture capture = useAiTitle ? this.capture.forListing("", this.capture.getDescription(),
                 this.capture.getCurrency(), this.capture.getPriceMin(), this.capture.getBrandName()) : this.capture;
         var titles = mock(com.yingdao.aicommerce.product.application.ProductListingTitleService.class);
         org.springframework.test.util.ReflectionTestUtils.setField(provider, "listingTitles", titles);
         if (useAiTitle) when(titles.generatePrintTitle(eq(capture), anyList(), eq("SHOPEE")))
                 .thenReturn("Women Printed Short Sleeve Crew Neck Tee");
-        var matrix = PrintSkuMatrix.create(capture);
+        var matrix = PrintSkuMatrix.create(capture, skuCount == 30);
         var assets = matrix.imageAssets(capture);
         org.springframework.test.util.ReflectionTestUtils.setField(provider, "mainImageAssets", assets);
         when(skus.selectList(any())).thenReturn(matrix.skus());
         when(videos.upload(capture, connection)).thenReturn(ShopeeProductVideoUploader.UploadedVideo.none());
-        doReturn(Map.of("https://processed.invalid/main.png", "main-image", "https://processed.invalid/Red.png", "red-image",
-                "https://processed.invalid/Black.png", "black-image")).when(provider).uploadImages(eq(connection), anyList());
+        var uploadedImages = new java.util.LinkedHashMap<String, String>();
+        matrix.gallery().forEach(image -> uploadedImages.put(image.getProcessedUrl(), "uploaded-" + image.getSortOrder()));
+        doReturn(uploadedImages).when(provider).uploadImages(eq(connection), anyList());
         when(client.shopPost(eq("/api/v2/product/init_tier_variation"), eq(connection), anyMap()))
                 .thenReturn(Map.of("response", Map.of()));
         var codes = matrix.sellerSkus();
         var remote = java.util.stream.IntStream.range(0, codes.size()).mapToObj(index -> Map.of(
-                "model_id", 100L + index, "tier_index", List.of(index / 3, index % 3), "model_sku", codes.get(index))).toList();
+                "model_id", 100L + index, "tier_index", List.of(index / matrix.sizesPerColor(), index % matrix.sizesPerColor()), "model_sku", codes.get(index))).toList();
         when(client.shopGet("/api/v2/product/get_model_list", connection, Map.of("item_id", 123456L)))
                 .thenReturn(Map.of("response", Map.of("model", remote)));
         when(client.shopPost(eq("/api/v2/product/unlist_item"), eq(connection), anyMap())).thenReturn(
@@ -180,8 +181,8 @@ class ShopeeProductVideoPublicationTest {
             assertThat((BigDecimal) model.get("original_price")).isEqualByComparingTo("21.50");
             assertThat(model.get("seller_stock")).isEqualTo(List.of(Map.of("stock", 12)));
         }
-        assertThat(result.providerResponse()).containsEntry("skuCount", 6).containsEntry("remoteStatus", "NORMAL");
-        assertThat((List<?>) result.providerResponse().get("models")).hasSize(6);
+        assertThat(result.providerResponse()).containsEntry("skuCount", skuCount).containsEntry("remoteStatus", "NORMAL");
+        assertThat((List<?>) result.providerResponse().get("models")).hasSize(skuCount);
     }
     @Test void actualAddItemUsesImmutableTemplateDescriptionAndParcelInKg() {
         when(videos.upload(capture,connection)).thenReturn(ShopeeProductVideoUploader.UploadedVideo.none());

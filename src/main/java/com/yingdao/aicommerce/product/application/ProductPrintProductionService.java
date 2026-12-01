@@ -44,7 +44,8 @@ public class ProductPrintProductionService {
             this(resultId, templateId, templateVersion, false);
         }
     }
-    public record Draft(String id, String title, String status, String thumbnailUrl, int skuCount) {}
+    public record Draft(String id, String title, String status, String thumbnailUrl, int skuCount,
+                        List<ProductPublishWorkflowService.PrintSkuView> printSkus) {}
     private static final int DEFAULT_STOCK = 999;
 
     private final ProductCaptureService captures;
@@ -149,8 +150,7 @@ public class ProductPrintProductionService {
         String key = KEY_PREFIX + hash;
         ProductCapture existing = captureMapper.selectOne(query(org, key));
         if (existing != null) {
-            return new Draft(existing.getId(), existing.getTitle(), existing.getStatus(),
-                    CommercePublicationDrafts.PREFIX + archive.store(org, bytes).storageKey(), skuCount);
+            return draftView(existing, CommercePublicationDrafts.PREFIX + archive.store(org, bytes).storageKey());
         }
 
         var archived = archive.store(org, bytes);
@@ -197,7 +197,7 @@ public class ProductPrintProductionService {
         } catch (DuplicateKeyException duplicate) {
             var winner = captureMapper.selectOne(query(org, key).last("FOR UPDATE"));
             if (winner == null) throw duplicate;
-            return new Draft(winner.getId(), winner.getTitle(), winner.getStatus(), url, skuCount);
+            return draftView(winner, url);
         }
         String originalUrl = url + "?original";
         var main = new ProductCaptureImage(org, draft.getId(), originalUrl, "MAIN", title, 0, archived.mimeType(),
@@ -206,7 +206,7 @@ public class ProductPrintProductionService {
         imageMapper.insert(main);
         if (templateOnly) {
             insertTemplateSkus(draft, sizesByColor, primary, skuStyle, pattern.suffix(), originalUrl);
-            return new Draft(draft.getId(), draft.getTitle(), draft.getStatus(), url, skuCount);
+            return draftView(draft, url);
         }
         var used = new HashSet<String>();
         for (int i = 0; i < skuCount; i++) {
@@ -232,7 +232,15 @@ public class ProductPrintProductionService {
                     Objects.requireNonNullElse(sourceSku.getStock(), DEFAULT_STOCK), originalUrl, "COMMERCE_GENERATED",
                     sourceSku.getAttributesJson(), sourceSku.getSourceJson(), i));
         }
-        return new Draft(draft.getId(), draft.getTitle(), draft.getStatus(), url, skuCount);
+        return draftView(draft, url);
+    }
+
+    private Draft draftView(ProductCapture capture, String url) {
+        var skus = skuMapper.selectPrintDraftSkus(capture.getOrganizationId(), capture.getId()).stream()
+                .map(sku -> ProductPrintImagePlan.variant(sku, json))
+                .map(variant -> new ProductPublishWorkflowService.PrintSkuView(variant.sku(), variant.color(), variant.size()))
+                .toList();
+        return new Draft(capture.getId(), capture.getTitle(), capture.getStatus(), url, skus.size(), skus);
     }
 
     private void insertTemplateSkus(ProductCapture draft,

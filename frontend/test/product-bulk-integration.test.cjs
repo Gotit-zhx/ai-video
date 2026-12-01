@@ -138,6 +138,7 @@ function harness(captures = fixture()) {
   node('#product-bulk-shop').value = 'shop';
   vm.createContext(c);
   const fragments = [
+    slice('function marketplacePlatformName(', 'function normalizedMarketplacePlatform('),
     slice('function renderProductMainImageProgress(', 'function renderProductUploadResult('),
     slice('function productPublishWorkflowMayHaveReachedPlatform(', 'function productPublishWorkflowForCapture('),
     slice('function productCaptureCanUpload(', 'function renderProductCaptureList('),
@@ -281,11 +282,187 @@ test('multi-shop UI submits each product to both stores with separate requests a
   assert.ok(h.workflowReads.length>=2,'Second store waits for first store workflow completion');
   h.c.stopProductBulkPolling();
 });
+// Exercise the actual dialog markup and its change, close and submit handlers.
+function printDialogHarness(captures) {
+  const {JSDOM} = require('../../scripts/ci/qa/node_modules/jsdom');
+  const html = fs.readFileSync(path.join(__dirname, '../index.html'), 'utf8');
+  const dialogHtml = html.match(/<dialog id="product-bulk-dialog"[\s\S]*?<\/dialog>/)[0];
+  const dom = new JSDOM(dialogHtml, {url:'https://example.test/'});
+  const h = harness(captures);
+  const {document, Event, Option} = dom.window;
+  const node = selector => document.querySelector(selector);
+  const dialog = node('#product-bulk-dialog');
+  // jsdom does not implement native dialog open/close in this version.
+  dialog.showModal = () => { dialog.open = true; };
+  dialog.close = () => { dialog.open = false; dialog.dispatchEvent(new Event('close')); };
+  h.c.document = document;
+  h.c.Option = Option;
+  vm.runInContext(slice('function escapeHtml(', 'function formatDate('), h.c);
+  h.c.ProductBulkSizeChart.close = () => {};
+  h.c.activeMarketplaceShops = platform => platform === 'SHOPEE'
+    ? [{id:'shop', name:'Shopee One', platform, region:'PH'}]
+    : platform === 'TIKTOK_SHOP' ? [{id:'shop-two', name:'TikTok Two', platform, region:'PH'}] : [];
+  vm.runInContext(slice("document.querySelector('#product-bulk-form').addEventListener",
+    'ProductBulkSizeChart.init('), h.c);
+  const clickShop = id => node(`#product-bulk-shop-options input[value="${id}"]`).click();
+  return {...h, node, dialog, clickShop, close:() => dom.window.close()};
+}
+
+test('first listing previews only the configured sizes for each color and one product per chosen shop', async t => {
+  const printSkus = [
+    {sku:'A12-BK-S', color:'BLACK', size:'S'},
+    {sku:'A12-RD-L', color:'RED', size:'L'},
+    {sku:'A12-BK-M', color:'BLACK', size:'M'}
+  ];
+  const draft = {id:'a', status:'READY', title:'A12 first listing', printProduction:true, printSkus};
+  const h = printDialogHarness([draft]);
+  t.after(() => h.close());
+  await h.c.openProductBulkUpload('', draft);
+  const preview = h.node('#product-bulk-print-preview');
+  const confirm = h.node('#submit-product-bulk');
+  assert.equal(h.dialog.open, true);
+  assert.equal(confirm.disabled, true);
+  h.clickShop('shop');
+  h.clickShop('shop-two');
+  const shops = () => [...preview.querySelectorAll('[data-print-preview-shop]')];
+  assert.equal(preview.hidden, false);
+  assert.equal(shops().length, 2);
+  for (const shop of shops()) {
+    assert.match(shop.textContent, /1\s*个?\s*(商品|SPU)/i);
+    assert.match(shop.textContent, /3\s*个?\s*SKU/i);
+  }
+  assert.match(preview.textContent, /Shopee One/);
+  assert.match(preview.textContent, /TikTok Two/);
+  assert.match(preview.textContent, /3\s*个?\s*SKU/i);
+  const rows = [...preview.querySelectorAll('[data-print-preview-color]')];
+  const black = rows.find(row => row.textContent.includes('BLACK'));
+  const red = rows.find(row => row.textContent.includes('RED'));
+  assert.ok(black && red, 'Group the prepared rows by color even when the response is interleaved');
+  assert.deepEqual(black.querySelector('td').textContent.split('、'), ['S','M']);
+  assert.equal(red.querySelector('td').textContent, 'L');
+  assert.equal(confirm.disabled, false);
+  h.clickShop('shop');
+  assert.equal(shops().length, 1);
+  assert.doesNotMatch(preview.textContent, /Shopee One/);
+  h.clickShop('shop-two');
+  assert.equal(confirm.disabled, true);
+  assert.equal(h.captureReads.length, 0, 'Use the prepared response when the server includes complete SKU rows');
+  assert.equal(h.posts.length, 0, 'Changing the preview must not publish');
+});
+
+test('five colors with six sizes preview thirty SKUs per shop', async t => {
+  const colors = ['WHITE','BLACK','GRAY','RED','BROWN'];
+  const sizes = ['S','M','L','XL','2XL','3XL'];
+  const printSkus = colors.flatMap(color => sizes.map(size => ({sku:`A12-${color}-${size}`, color, size})));
+  const draft = {id:'a', status:'READY', title:'A12', printProduction:true, printSkus};
+  const h = printDialogHarness([draft]);
+  t.after(() => h.close());
+  await h.c.openProductBulkUpload('', draft);
+  h.clickShop('shop');
+  h.clickShop('shop-two');
+  const preview = h.node('#product-bulk-print-preview');
+  const groups = [...preview.querySelectorAll('[data-print-preview-color]')];
+  assert.equal(groups.length, 5);
+  for (const color of colors) {
+    const row = groups.find(group => group.textContent.includes(color));
+    assert.ok(row, color);
+    assert.deepEqual(row.querySelector('td').textContent.split('、'), sizes, color);
+  }
+  const shops = [...preview.querySelectorAll('[data-print-preview-shop]')];
+  assert.equal(shops.length, 2);
+  for (const shop of shops) assert.match(shop.textContent, /30\s*个?\s*SKU/i);
+  assert.equal(h.posts.length, 0);
+});
+
+test('empty, truncated or duplicate production SKU rows cannot be confirmed', async t => {
+  const first = {sku:'A12-BK-S', color:'BLACK', size:'S'};
+  for (const [label, printSkus, skuCount] of [
+    ['explicit empty', [], 0],
+    ['short response', [first], 30],
+    ['duplicate code', [first, {...first, color:'RED'}], 2]
+  ]) {
+    const draft = {id:'a', title:label, status:'READY', printProduction:true, printSkus, skuCount};
+    const h = printDialogHarness([{...draft, skus:fixture()[0].skus}]);
+    t.after(() => h.close());
+    await h.c.openProductBulkUpload('', draft);
+    h.clickShop('shop');
+    await flush();
+    assert.equal(h.node('#submit-product-bulk').disabled, true, label);
+    assert.equal(h.captureReads.length, 0, label);
+    assert.equal(h.node('#product-bulk-print-preview').querySelectorAll('[data-print-preview-color]').length, 0, label);
+    await h.submit();
+    assert.equal(h.posts.length, 0, label);
+  }
+});
+
+test('closing a pending SKU read and opening another product or history cannot revive the old preview', async t => {
+  const [a, b] = fixture();
+  const draft = {...a, printProduction:true};
+  const h = printDialogHarness([draft, b]);
+  t.after(() => h.close());
+  const gate = deferred();
+  h.state.onRead = () => gate.promise;
+  const opening = h.c.openProductBulkUpload('', draft);
+  await flush();
+  const preview = h.node('#product-bulk-print-preview');
+  h.clickShop('shop');
+  assert.equal(h.node('#submit-product-bulk').disabled, true, 'Keep the confirmation disabled during a detail read');
+  h.node('#close-product-bulk').click();
+  await h.c.openProductBulkUpload('', b.id);
+  assert.equal(h.dialog.open, true);
+  assert.equal(preview.hidden, true, 'Ordinary capture upload uses the v1 dialog');
+  gate.resolve();
+  await opening;
+  await flush();
+  assert.equal(preview.hidden, true);
+  assert.equal(h.node('#product-bulk-title').textContent, '批量一键上传');
+  assert.equal(h.posts.length, 0);
+
+  const historyKey = ProductBulkHistory.storageKey('org', 'prior-print');
+  const history = ProductBulkUpload.plan([a], 'shop', 'original');
+  Object.assign(history[0], {printDirectListing:true, status:'FAILED', workflow:{
+    id:'old-workflow', captureId:a.id, shopId:'shop', status:'FAILED'
+  }});
+  h.c.saveProductBulkItems(history, historyKey, 'org');
+  await h.c.openProductBulkUpload(historyKey);
+  assert.equal(preview.hidden, true, 'A saved job must show its own receipt, without a new-listing confirmation');
+  assert.match(h.node('#product-bulk-progress').textContent, /上架失败/);
+  assert.equal(h.posts.length, 0);
+});
+
+test('a failed legacy SKU read blocks form submission and the retry restores the exact color and size', async t => {
+  const draft = {id:'a', title:'Legacy draft', status:'READY', printProduction:true};
+  const h = printDialogHarness([{...draft, skus:[{
+    skuKey:'internal', sellerSku:'A12-BK-M', attributes:{Color:'BLACK', Size:'M'}
+  }]}]);
+  t.after(() => h.close());
+  h.state.onRead = () => { throw Object.assign(Error('读取商品规格失败'), {status:400}); };
+  await h.c.openProductBulkUpload('', draft);
+  await flush();
+  h.clickShop('shop');
+  const preview = h.node('#product-bulk-print-preview');
+  assert.equal(h.node('#submit-product-bulk').disabled, true);
+  // An Enter key or explicit form submission must also respect the preview guard.
+  await h.submit();
+  assert.equal(h.posts.length, 0);
+  assert.equal(h.c.productBulkItems.length, 0);
+  h.state.onRead = null;
+  const retry = [...preview.querySelectorAll('button')].find(button => /重/.test(button.textContent));
+  assert.ok(retry, 'Provide a way to retry the read in the current dialog');
+  retry.click();
+  await flush();
+  assert.match(preview.textContent, /BLACK/);
+  assert.equal(preview.querySelector('[data-print-preview-color] td').textContent, 'M');
+  assert.equal(h.node('#submit-product-bulk').disabled, false);
+  assert.equal(h.posts.length, 0);
+});
+
 test('print listing submits one task per store and shows every SKU', async () => {
   const printSkus = [['BK', 'Black'], ['RD', 'Red']].flatMap(([colorCode, color]) => ['S', 'M', 'L'].map(size => ({
     sku: `A01-${colorCode}-${size}-8F3A6C2D`, color, size
   })));
-  const capture = {...fixture()[0], status:'READY', printProduction:true, stock:18, skuCount:printSkus.length};
+  const capture = {...fixture()[0], status:'READY', printProduction:true, printTemplateOnly:true,
+    stock:18, skuCount:printSkus.length, printSkus};
   const h = harness([capture]);
   const select = h.node('#product-bulk-shop');
   h.c.activeMarketplaceShops = platform => platform === 'SHOPEE'
@@ -293,6 +470,8 @@ test('print listing submits one task per store and shows every SKU', async () =>
   select.multiple = true;
   Object.defineProperty(select,'selectedOptions',{get:()=>select.options.filter(option=>option.selected)});
   h.state.uniqueStoreWorkflows = true;
+  h.c.hasAnyPermission = permission => permission === 'product:publish';
+  h.state.onRead = () => { throw Object.assign(Error('Missing product:view'), {status:403}); };
   await h.c.openProductBulkUpload('', capture);
   assert.equal(h.c.productBulkShopIds().length, 0);
   assert.equal(h.node('#submit-product-bulk').textContent, '确认上架');
@@ -311,11 +490,100 @@ test('print listing submits one task per store and shows every SKU', async () =>
   assert.equal(h.posts.length, 2);
   assert.ok(h.posts.every(call => call.body.printDirectListing === true));
   await h.c.pollProductBulkProgress();
+  await flush();
+  const completedIds = h.c.productBulkItems.map(item => item.workflow.id);
+  assert.deepEqual(new Set(h.workflowReads.map(read => read.workflowId)), new Set(completedIds));
+  assert.ok(h.c.productBulkItems.every(item => item.workflow.status === 'SUCCEEDED' && !item.syncError && !item.syncPaused));
+  assert.deepEqual(h.captureReads, [], 'Publish-only users can read workflow receipts without editor details');
   const progress = h.node('#product-bulk-progress').innerHTML;
   assert.match(progress, /上架进度/);
   assert.equal([...progress.matchAll(/销售规格 · 6 个 SKU · 2 个颜色选项/g)].length, 2);
   for (const {sku} of printSkus) assert.equal(progress.split(sku).length - 1, 2);
   h.c.stopProductBulkPolling();
+});
+
+test('a publish-only operator can retry a saved print request and reopen its receipt without reading editor details', async t => {
+  const h = harness();
+  t.after(() => h.c.stopProductBulkPolling());
+  h.c.hasAnyPermission = permission => permission === 'product:publish';
+  h.state.onRead = () => { throw Object.assign(Error('Missing product:view'), {status:403}); };
+  const historyKey = ProductBulkHistory.storageKey('org', 'saved-print');
+  const [item] = ProductBulkUpload.plan([fixture()[0]], 'shop', 'old');
+  const payload = {confirmed:true, destinationPlatform:'SHOPEE', printDirectListing:true,
+    shopId:item.shopId, idempotencyKey:item.idempotencyKey};
+  Object.assign(item, {status:'CREATE_FAILED', payload});
+  h.c.saveProductBulkItems([item], historyKey, 'org');
+  await h.c.openProductBulkUpload(historyKey);
+  assert.equal(h.node('#product-bulk-print-preview').hidden, true);
+  assert.equal(h.posts.length, 0);
+  await h.submit();
+  await h.c.pollProductBulkProgress();
+  await flush();
+  assert.equal(h.posts.length, 1);
+  assert.deepEqual(h.posts[0].body, payload);
+  assert.equal(h.posts[0].key, item.idempotencyKey);
+  assert.ok(h.workflowReads.some(read => read.workflowId === h.c.productBulkItems[0].workflow.id));
+  assert.equal(h.c.productBulkItems[0].workflow.status, 'SUCCEEDED');
+  const completed = JSON.parse(h.storage.get(historyKey)).items;
+  Object.assign(completed[0], {syncPaused:true, syncError:'旧版本无法读取编辑器详情'});
+  h.c.saveProductBulkItems(completed, historyKey, 'org');
+  await h.c.openProductBulkUpload(historyKey);
+  await flush();
+  assert.equal(h.posts.length, 1);
+  assert.deepEqual(h.captureReads, []);
+  assert.ok(!h.c.productBulkItems[0].syncError && !h.c.productBulkItems[0].syncPaused);
+  assert.doesNotMatch(h.node('#product-bulk-progress').innerHTML, /旧版本无法读取编辑器详情/);
+});
+
+test('a confirmed template keeps its SKU provenance across a preparation failure, reopening history and changing shops', async t => {
+  const draft = {id:'a', status:'READY', title:'A12', printProduction:true, printTemplateOnly:true,
+    printSkus:[{sku:'A12-BK-M', color:'Black', size:'M'}]};
+  const h = harness([draft]);
+  t.after(() => h.c.stopProductBulkPolling());
+  h.c.activeMarketplaceShops = platform => platform === 'SHOPEE'
+    ? ['first','second'].map(id => ({id, name:id, platform})) : [];
+  h.c.hasAnyPermission = permission => permission === 'product:publish';
+  h.state.onRead = () => { throw Object.assign(Error('Missing product:view'), {status:403}); };
+  await h.c.openProductBulkUpload('', draft);
+  h.c.setProductBulkShopIds(['first']);
+  h.c.changeProductBulkShop();
+  h.c.selectedProductCaptureId = draft.id;
+  h.c.productEditorDirty = true;
+  await h.submit();
+  assert.equal(h.c.productBulkItems[0].status, 'PREPARE_FAILED');
+  assert.equal(h.posts.length, 0);
+  const historyKey = h.c.productBulkStorageKey;
+  assert.equal(JSON.parse(h.storage.get(historyKey)).items[0].printTemplateOnly, true);
+  h.c.productEditorDirty = false;
+  await h.c.openProductBulkUpload(historyKey);
+  h.c.setProductBulkShopIds(['second']);
+  h.c.changeProductBulkShop();
+  assert.equal(h.c.productBulkItems[0].shopId, 'second');
+  assert.equal(JSON.parse(h.storage.get(historyKey)).items[0].printTemplateOnly, true);
+  await h.submit();
+  await h.c.pollProductBulkProgress();
+  await flush();
+  assert.equal(h.posts.length, 1);
+  assert.equal(h.posts[0].body.shopId, 'second');
+  assert.equal(h.posts[0].body.printDirectListing, true);
+  assert.deepEqual(h.captureReads, []);
+  assert.equal(h.c.productBulkItems[0].workflow.status, 'SUCCEEDED');
+});
+
+test('a legacy print history item without a confirmed template still checks its source before preparing', async t => {
+  const h = harness();
+  t.after(() => h.c.stopProductBulkPolling());
+  h.c.hasAnyPermission = permission => permission === 'product:publish';
+  h.state.onRead = () => { throw Object.assign(Error('Missing product:view'), {status:403}); };
+  const key = ProductBulkHistory.storageKey('org', 'legacy-unprepared-print');
+  const [item] = ProductBulkUpload.plan([fixture()[0]], 'shop', 'old');
+  Object.assign(item, {status:'PREPARE_FAILED', printDirectListing:true});
+  h.c.saveProductBulkItems([item], key, 'org');
+  await h.c.openProductBulkUpload(key);
+  await h.submit();
+  assert.deepEqual(h.captureReads, ['a']);
+  assert.equal(h.c.productBulkItems[0].status, 'PREPARE_FAILED');
+  assert.equal(h.posts.length, 0);
 });
 
 test('multi-shop retries only the rejected store with the frozen payload and key, then restores both choices',async()=>{
@@ -855,7 +1123,9 @@ test('changing an unsent shop cancels the old poll generation and ignores its la
 
 test('expired authorization stops retrying before submission and keeps a link to shared V2 shop management',async()=>{
   const h=harness([fixture()[0]]);
-  const capture = {...fixture()[0], status:'READY', printProduction:true};
+  const capture = {...fixture()[0], status:'READY', printProduction:true, printSkus:[
+    {sku:'shirt-red', color:'Red', size:''}, {sku:'shirt-blue', color:'Blue', size:''}
+  ]};
   await h.c.openProductBulkUpload('', capture);
   h.c.setProductBulkShopIds(['shop']);
   h.state.onOptions=async()=> {

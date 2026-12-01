@@ -88,9 +88,21 @@ class ProductCaptureServiceTest {
         );
     }
 
+    private void storeDraftSkus() {
+        var rows = new ArrayList<ProductCaptureSku>();
+        when(skuMapper.insert(any(ProductCaptureSku.class))).thenAnswer(call -> {
+            rows.add(call.getArgument(0));
+            return 1;
+        });
+        when(skuMapper.selectPrintDraftSkus(anyString(), anyString())).thenAnswer(call -> rows.stream()
+                .filter(row -> row.getOrganizationId().equals(call.getArgument(0)) && row.getCaptureId().equals(call.getArgument(1)))
+                .sorted(java.util.Comparator.comparingInt(ProductCaptureSku::getSortOrder)).toList());
+    }
+
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
     void printProductionCreatesAnApprovableDraftAndReusesItOnRetry(boolean sized) throws Exception {
+        storeDraftSkus();
         var json = new ObjectMapper();
         var print = mock(ProductPrintCaptureService.class);
         var captureTemplates = mock(ProductCaptureTemplateService.class);
@@ -175,7 +187,7 @@ class ProductCaptureServiceTest {
                     ProductPrintProductionService.sizeMeasurements(saved.getValue(), json));
         }
         when(captureMapper.selectOne(any())).thenReturn(source, saved.getValue());
-        assertEquals(draft.id(), production.prepare(source.getId(), settings, file, user).id());
+        assertEquals(draft, production.prepare(source.getId(), settings, file, user));
         verify(captureMapper, times(1)).insert(any(ProductCapture.class));
         verify(naming).printCompositionCode(user.organizationId(), "artwork", compositionHash);
 
@@ -225,6 +237,7 @@ class ProductCaptureServiceTest {
     @org.junit.jupiter.params.provider.CsvSource({"SHOPEE,legacy,6", "UPLOAD,legacy,6",
             "UPLOAD,different,5", "UPLOAD,one-each,5", "UPLOAD,all,30"})
     void v2ImageOnlySourcesCreateTheConfiguredColorSizeSkus(String platform, String scenario, int count) throws Exception {
+        storeDraftSkus();
         var json = new ObjectMapper();
         var print = mock(ProductPrintCaptureService.class);
         var templates = mock(ProductCaptureTemplateService.class);
@@ -296,6 +309,24 @@ class ProductCaptureServiceTest {
             assertEquals(!"different".equals(scenario), generated.contains("A01-BK-S-8F3A6C2D"));
         }
         if (allColors) assertTrue(generated.contains("A01-BR-3XL-8F3A6C2D"));
+        assertEquals(generated, draft.printSkus().stream().map(ProductPublishWorkflowService.PrintSkuView::sku).toList());
+        var expectedOptions = colors.stream().flatMap(color -> color.effectiveSizes(sizes).stream()
+                .map(size -> color.name() + " · " + size.name())).toList();
+        assertEquals(expectedOptions, draft.printSkus().stream().map(row -> row.color() + " · " + row.size()).toList());
+        when(captureMapper.selectOne(any())).thenReturn(source, saved.getValue());
+        var settings = new ProductPrintProductionService.Settings("artwork", "style", 3L, true);
+        assertEquals(draft, production.prepare(source.getId(), settings, file, user));
+        if (allColors) {
+            when(captureMapper.selectOne(any())).thenReturn(source, null, saved.getValue());
+            when(captureMapper.insert(any(ProductCapture.class)))
+                    .thenThrow(new org.springframework.dao.DuplicateKeyException("concurrent preparation"));
+            when(skuMapper.selectPrintDraftSkus("org-a", draft.id())).thenReturn(List.of(skus.getValue()));
+            var winner = production.prepare(source.getId(), settings, file, user);
+            assertEquals(draft.id(), winner.id());
+            assertEquals(1, winner.skuCount());
+            assertEquals(List.of(draft.printSkus().getLast()), winner.printSkus());
+        }
+
         var measurements = ProductPrintProductionService.sizeMeasurements(saved.getValue(), json);
         assertEquals("different".equals(scenario) ? 5 : names.size(), measurements.size());
         if ("different".equals(scenario)) {

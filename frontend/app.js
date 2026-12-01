@@ -6998,6 +6998,7 @@ function saveProductBulkItems(items = productBulkItems, key = productBulkStorage
 
 const productBulkRuns = new Map();
 let productBulkViewGeneration = 0;
+let productBulkPrintPreview = null;
 let productBulkPollGeneration = 0;
 let productBulkPollSession = null;
 
@@ -7063,6 +7064,15 @@ function syncProductBulkCapture(item, session) {
   if (!productBulkPollIsCurrent(session) || !item.workflow?.id || productPublishWorkflowIsActive(item.workflow)) return;
   const previous = session.syncs.get(item);
   if (previous?.inFlight || previous?.done || previous?.paused || previous?.retryAt > Date.now()) return;
+  if ((item.printDirectListing || item.payload?.printDirectListing) && !hasAnyPermission('product:view')) {
+    session.syncs.set(item, {done: true});
+    if (item.syncError || item.syncPaused) {
+      item.syncError = '';
+      item.syncPaused = false;
+      renderProductBulkProgress();
+    }
+    return;
+  }
   if (session.syncActive >= 3) return;
   const sync = {inFlight: true, done: false, retryAt: 0, attempts: (previous?.attempts || 0) + 1};
   session.syncs.set(item, sync);
@@ -7212,10 +7222,76 @@ function renderProductBulkShopPicker(shops) {
     || '<p>暂无可发布的授权店铺</p>';
 }
 
+function setProductBulkPrintSkus(preview, rows) {
+  const groups = ProductBulkUpload.printSkuGroups(rows);
+  if (Number.isInteger(preview.draft.skuCount) && groups.skuCount !== preview.draft.skuCount) {
+    throw Error('草稿 SKU 数量与规格明细不一致，请重新读取或重新套版。');
+  }
+  preview.groups = groups;
+}
+
+async function readProductBulkPrintPreview(preview) {
+  if (!preview || preview.loading || preview !== productBulkPrintPreview) return;
+  const isCurrent = () => preview === productBulkPrintPreview && preview.view === productBulkViewGeneration
+    && currentUser?.organizationId === preview.org && document.querySelector('#product-bulk-dialog').open;
+  preview.loading = true;
+  preview.error = '';
+  preview.controller = new AbortController();
+  renderProductBulkProgress();
+  try {
+    const response = await productBulkCaptureApi(`/${encodeURIComponent(preview.draft.id)}`,
+      {headers: {'X-Commerce-Module': 'CAPTURE'}}, {signal: preview.controller.signal, isCurrent, retry: false});
+    if (!isCurrent()) return;
+    const capture = productCapturePayload(response.data);
+    if (capture?.id !== preview.draft.id) throw Error('草稿已变更，请重新套版。');
+    const rows = productCaptureSkus(capture).map(row => {
+      const attributes = Object.entries(productSkuAttributes(row));
+      const dimension = pattern => attributes.find(([key]) => pattern.test(key.trim()))?.[1] || '';
+      return {sku: row.sellerSku || row.sku || row.skuKey,
+        color: dimension(/^(colou?rs?|warna|颜色|顏色|色)$/i),
+        size: dimension(/^(sizes?|尺码|尺碼|尺寸|ukuran|ไซส์|ขนาด|kích thước)$/i)};
+    });
+    setProductBulkPrintSkus(preview, rows);
+  } catch (error) {
+    if (isCurrent()) preview.error = error.message || '草稿规格读取失败。';
+  } finally {
+    if (isCurrent()) {
+      preview.loading = false;
+      renderProductBulkProgress();
+    }
+  }
+}
+
+function renderProductBulkPrintPreview(shops) {
+  const section = document.querySelector('#product-bulk-print-preview');
+  const content = document.querySelector('#product-bulk-print-preview-content');
+  const preview = productBulkPrintPreview;
+  section.hidden = !preview || productBulkItems.length > 0;
+  if (section.hidden) { content.textContent = ''; return; }
+  document.querySelector('#product-bulk-print-preview-retry').hidden = !preview.error;
+  if (!preview.groups) {
+    content.textContent = preview.error || '正在读取草稿规格…';
+    return;
+  }
+  const {skuCount, colors} = preview.groups;
+  const shopRows = productBulkShopIds().map(id => {
+    const shop = shops.find(item => String(item.id) === id);
+    const name = shop?.name || shop?.shopName || shop?.externalShopId || (id === 'dry-run-shop' ? '发布演练' : id);
+    const platform = shop?.platform && marketplacePlatformName(shop.platform);
+    return `<li data-print-preview-shop="${escapeHtml(id)}"><span>${escapeHtml([name, platform].filter(Boolean).join(' · '))}</span><strong>1 个商品（SPU） · ${skuCount} 个 SKU</strong></li>`;
+  }).join('');
+  const colorRows = colors.map(({color, sizes}) => `<tr data-print-preview-color="${escapeHtml(color)}"><th scope="row">${escapeHtml(color || '未分颜色')}</th>
+    <td>${sizes.map(size => escapeHtml(size || '无尺码')).join('、')}</td><td>${sizes.length}</td></tr>`).join('');
+  content.innerHTML = `${shopRows ? `<ul class="bulk-preview-shops">${shopRows}</ul>` : ''}
+    <table class="bulk-preview-skus"><caption>${escapeHtml(preview.draft.title)} · ${skuCount} 个 SKU</caption>
+    <thead><tr><th scope="col">颜色</th><th scope="col">尺码</th><th scope="col">SKU 数</th></tr></thead><tbody>${colorRows}</tbody></table>`;
+}
+
 function renderProductBulkProgress() {
   const shops = crossPlatformPublishShops();
   const summary = document.querySelector('#product-bulk-defaults');
   const directListing = document.querySelector('#product-bulk-dialog').dataset.printDirectListing === 'true';
+  renderProductBulkPrintPreview(shops);
   if (summary) summary.hidden = directListing;
   if (summary && !directListing && typeof ProductListingTemplates !== 'undefined') {
     const shopId = productBulkShopIds()[0];
@@ -7244,7 +7320,8 @@ function renderProductBulkProgress() {
     : changeable.length
     ? `可切换店铺，${changeable.length} 件未提交商品将按新店铺重新准备。${changeable.length < productBulkItems.length ? '已提交商品保留原店铺。' : ''}` : '';
   button.textContent = productBulkBusy ? '正在自动准备并提交…' : productBulkItems.length ? repairChart ? '补图并重试失败商品' : pending ? '重试未提交商品' : reconnect ? '重试进度同步' : chartFailures.length ? '补传尺码图后重试' : '全部商品已提交' : directListing ? (marketplaceIntegrationStatus.livePublishingEnabled ? '确认上架' : '开始演练') : '一键上传所选商品';
-  button.disabled = productBulkBusy || ProductBulkSizeChart.isUploading() || (productBulkItems.length > 0 && !pending && !reconnect && !repairChart) || !productBulkShopIds().length;
+  button.disabled = productBulkBusy || ProductBulkSizeChart.isUploading() || (productBulkItems.length > 0 && !pending && !reconnect && !repairChart) || !productBulkShopIds().length
+    || (directListing && !productBulkItems.length && !productBulkPrintPreview?.groups);
   const chartShop = shops.find(shop => productBulkShopIds().includes(String(shop.id)) && normalizedMarketplacePlatform(shop.platform) === 'SHOPEE')
     || shops.find(shop => String(shop.id) === productBulkShopIds()[0]);
   ProductBulkSizeChart.render({busy:productBulkBusy,editable:!productBulkItems.length || changeable.length > 0 || chartFailures.length > 0,
@@ -7385,6 +7462,13 @@ async function openProductBulkUpload(historyKey, captureId, isSourceCurrent = ()
   productBulkBusy = Boolean(run);
   const directListing = Boolean(directCapture?.printProduction
     || productBulkItems.some(item => item.printDirectListing || item.payload?.printDirectListing));
+  productBulkPrintPreview?.controller?.abort();
+  productBulkPrintPreview = directCapture?.printProduction && !productBulkItems.length
+    ? {draft: directCapture, org, view, groups: null, error: '', loading: false} : null;
+  if (productBulkPrintPreview && Object.hasOwn(directCapture, 'printSkus')) {
+    try { setProductBulkPrintSkus(productBulkPrintPreview, directCapture.printSkus); }
+    catch (error) { productBulkPrintPreview.error = error.message; }
+  }
   document.querySelector('#product-bulk-dialog').dataset.printDirectListing = String(directListing);
   document.querySelector('#product-bulk-title').textContent = directListing ? '套版上架' : '批量一键上传';
   document.querySelector('#open-product-bulk-history-from-detail').textContent = directListing ? '任务列表' : '批量任务';
@@ -7438,6 +7522,9 @@ async function openProductBulkUpload(historyKey, captureId, isSourceCurrent = ()
   renderProductBulkProgress();
   if (!document.querySelector('#product-bulk-dialog').open) document.querySelector('#product-bulk-dialog').showModal();
   void pollProductBulkProgress();
+  if (productBulkPrintPreview && !Object.hasOwn(directCapture, 'printSkus')) {
+    await readProductBulkPrintPreview(productBulkPrintPreview);
+  }
 }
 
 async function submitProductBulkUpload(event) {
@@ -7447,6 +7534,10 @@ async function submitProductBulkUpload(event) {
   const key = productBulkStorageKey;
   if (currentUser?.organizationId !== org) return;
   if (productBulkRuns.has(key)) return;
+  const firstPrintSubmission = !productBulkItems.length && document.querySelector('#product-bulk-dialog').dataset.printDirectListing === 'true';
+  if (firstPrintSubmission && !productBulkPrintPreview?.groups) return;
+  const templateDraftId = firstPrintSubmission && productBulkPrintPreview.draft.printTemplateOnly === true
+    ? productBulkPrintPreview.draft.id : null;
   const reconnect = productBulkItems.some(item => item.progressPaused || item.syncPaused);
   if (reconnect) {
     stopProductBulkPolling();
@@ -7493,6 +7584,7 @@ async function submitProductBulkUpload(event) {
       productBulkItems = ProductBulkUpload.plan(items, productBulkShopIds(), newProductIdempotencyKey());
       for (const item of productBulkItems) {
         if (printDirectListing) item.printDirectListing = true;
+        if (templateDraftId === item.captureId) item.printTemplateOnly = true;
         item.thumbnailUrl = productBulkThumbnail(item);
         item.sizeChartImageKey = ProductBulkSizeChart.key();
         if (merchantStyleCode) item.merchantStyleCode = merchantStyleCode;
@@ -7506,7 +7598,7 @@ async function submitProductBulkUpload(event) {
     const isCurrent = () => currentUser?.organizationId === org && productBulkRuns.get(key) === run;
     const isVisible = () => productBulkItems === items && productBulkStorageKey === key;
     const recordRetry = (item, label, details) => recordProductBulkRetry(item, label, details, run);
-    await ProductListingTemplates.ensure(true);
+    if (items.some(item => item.printTemplateOnly !== true)) await ProductListingTemplates.ensure(true);
     if (!isCurrent()) return;
     const shopOptions = new Map();
     const readShopOptions = shopId => {
@@ -7555,15 +7647,20 @@ async function submitProductBulkUpload(event) {
       const captureRequest = (path, options) => productBulkCaptureApi(path, options, {
         isCurrent, onRetry: details => recordRetry(item, '读取商品资料', details)
       });
-      const result = await captureRequest(`/${encodeURIComponent(item.captureId)}`);
-      if (!isCurrent()) return;
-      let capture = productCapturePayload(result.data);
-      if (capture?.id !== item.captureId) throw Error('商品详情读取失败，请重试');
       const targetShop = crossPlatformPublishShops().find(shop => String(shop.id) === item.shopId);
-      const profiles = capture.rawData?.printListingProfiles;
-      const fromTemplate = Array.isArray(profiles) && profiles.length > 0;
+      const confirmedTemplate = item.printTemplateOnly === true && item.printDirectListing === true
+        && (marketplaceIntegrationStatus.livePublishingEnabled || Boolean(targetShop));
+      let capture;
+      if (!confirmedTemplate) {
+        const result = await captureRequest(`/${encodeURIComponent(item.captureId)}`);
+        if (!isCurrent()) return;
+        capture = productCapturePayload(result.data);
+        if (capture?.id !== item.captureId) throw Error('商品详情读取失败，请重试');
+      }
+      const profiles = capture?.rawData?.printListingProfiles;
+      const fromTemplate = confirmedTemplate || Array.isArray(profiles) && profiles.length > 0;
       const platform = normalizedMarketplacePlatform(targetShop?.platform || item.payload?.destinationPlatform
-        || (fromTemplate ? profiles.find(profile => profile.price && profile.stock != null && profile.categoryId)?.platform : null)
+        || (fromTemplate ? profiles?.find(profile => profile.price && profile.stock != null && profile.categoryId)?.platform : null)
         || 'SHOPEE');
       const base = {confirmed: true, destinationPlatform: platform, shopId: item.shopId, idempotencyKey: item.idempotencyKey,
         ...ProductBulkUpload.stylePayload(item),
@@ -7790,6 +7887,14 @@ document.querySelector('#product-bulk-shop-options').addEventListener('change', 
   const option = [...select.options].find(candidate=>candidate.value === event.target.value);
   if (option) option.selected = event.target.checked;
   changeProductBulkShop();
+});
+document.querySelector('#product-bulk-print-preview-retry').addEventListener('click', () => {
+  void readProductBulkPrintPreview(productBulkPrintPreview);
+});
+document.querySelector('#product-bulk-dialog').addEventListener('close', () => {
+  if (document.querySelector('#product-bulk-dialog').open) return;
+  productBulkPrintPreview?.controller?.abort();
+  productBulkPrintPreview = null;
 });
 document.querySelector('#close-product-bulk').addEventListener('click', () => document.querySelector('#product-bulk-dialog').close());
 document.querySelector('#product-bulk-dialog').addEventListener('close', stopProductBulkPolling);

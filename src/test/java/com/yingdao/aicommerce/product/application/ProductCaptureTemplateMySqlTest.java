@@ -3,6 +3,11 @@ package com.yingdao.aicommerce.product.application;
 import com.yingdao.aicommerce.auth.PlatformPrincipal;
 import com.yingdao.aicommerce.common.exception.*;
 import com.yingdao.aicommerce.storage.OssStorageService;
+import com.yingdao.aicommerce.product.mapper.ProductCaptureSkuMapper;
+import org.apache.ibatis.session.Configuration;
+import org.apache.ibatis.session.SqlSessionFactoryBuilder;
+import org.apache.ibatis.mapping.Environment;
+import org.apache.ibatis.transaction.jdbc.JdbcTransactionFactory;
 import com.yingdao.aicommerce.product.web.ProductCaptureTemplateController;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -54,6 +59,35 @@ class ProductCaptureTemplateMySqlTest {
     }
     ProductCaptureTemplateService.Save value(long version,String name,String image){return new ProductCaptureTemplateService.Save(version,name,"",List.of(new ProductCaptureTemplateService.Variant(UUID.randomUUID().toString(),"正面",image,List.of(new ProductCaptureTemplateService.Color(UUID.randomUUID().toString(),"白色","#fff","001")),"A01")));}
     String upload(){return service.upload(new MockMultipartFile("file","layout.png","image/png",png),owner).id();}
+    @Test void printDraftSkuMapperReadsSavedCodesAndDimensionsInOrder() throws Exception {
+        var ds = Objects.requireNonNull(db.getDataSource());
+        var config = new Configuration(new Environment("print-draft", new JdbcTransactionFactory(), ds));
+        config.setMapUnderscoreToCamelCase(true);
+        config.addMapper(ProductCaptureSkuMapper.class);
+        try (var session = new SqlSessionFactoryBuilder().build(config).openSession();
+             var statement = session.getConnection().createStatement()) {
+            statement.execute("""
+                    CREATE TEMPORARY TABLE product_capture_skus (
+                        id VARCHAR(36) PRIMARY KEY, organization_id VARCHAR(36), capture_id VARCHAR(36),
+                        sku_key VARCHAR(160), seller_sku VARCHAR(160), attributes_json JSON, sort_order INT
+                    ) ENGINE=InnoDB
+                    """);
+            statement.executeUpdate("""
+                    INSERT INTO product_capture_skus VALUES
+                    ('2','qa-org','draft','black-m','STYLE-BK-M','{"Color":"Black","Size":"M"}',1),
+                    ('1','qa-org','draft','red-s','STYLE-RD-S','{"Color":"Red","Size":"S"}',0),
+                    ('3','other','draft','foreign','OTHER','{}',0),
+                    ('4','qa-org','other-draft','other','OTHER','{}',0)
+                    """);
+            var rows = session.getMapper(ProductCaptureSkuMapper.class).selectPrintDraftSkus("qa-org", "draft");
+            var variants = rows.stream().map(row -> ProductPrintImagePlan.variant(row, json)).toList();
+            assertEquals(List.of("red-s", "black-m"), variants.stream().map(ProductPrintImagePlan.Variant::key).toList());
+            assertEquals(List.of("STYLE-RD-S", "STYLE-BK-M"), variants.stream().map(ProductPrintImagePlan.Variant::sku).toList());
+            assertEquals(List.of("Red", "Black"), variants.stream().map(ProductPrintImagePlan.Variant::color).toList());
+            assertEquals(List.of("S", "M"), variants.stream().map(ProductPrintImagePlan.Variant::size).toList());
+        }
+    }
+
     @Test void persistsAndReadsSingleStyleAndCodesWithTenantScopedImageReferences(){
         String image=upload(),id=UUID.randomUUID().toString();var input=value(0,"我的模板",image);
         var saved=service.save(id,input,owner);assertEquals(1,saved.version());assertEquals(1,saved.variants().size());

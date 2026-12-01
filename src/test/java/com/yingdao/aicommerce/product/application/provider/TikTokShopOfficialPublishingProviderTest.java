@@ -50,8 +50,8 @@ class TikTokShopOfficialPublishingProviderTest {
     }
 
     @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
-    void oneV2ProductSendsAndReadsBackSixSkus(boolean useAiTitle) {
+    @org.junit.jupiter.params.provider.CsvSource({"false,6", "true,6", "false,30"})
+    void oneV2ProductSendsAndReadsBackAllSkusOnFirstListing(boolean useAiTitle, int skuCount) {
         var authorization = mock(ShopAuthorizationService.class);
         var client = mock(TikTokShopOfficialClient.class);
         var skuMapper = mock(ProductCaptureSkuMapper.class);
@@ -62,7 +62,7 @@ class TikTokShopOfficialPublishingProviderTest {
         var capture = useAiTitle ? seed.forListing("", seed.getDescription(), seed.getCurrency(), seed.getPriceMin(), seed.getBrandName()) : seed;
         var titles = mock(com.yingdao.aicommerce.product.application.ProductListingTitleService.class);
         org.springframework.test.util.ReflectionTestUtils.setField(provider, "listingTitles", titles);
-        var matrix = PrintSkuMatrix.create(capture);
+        var matrix = PrintSkuMatrix.create(capture, skuCount == 30);
         var assets = matrix.imageAssets(capture);
         org.springframework.test.util.ReflectionTestUtils.setField(provider, "mainImageAssets", assets);
         var connection = connection("LOCAL", "PH");
@@ -116,9 +116,9 @@ class TikTokShopOfficialPublishingProviderTest {
             assertThat(price.get("currency")).isEqualTo("PHP");
             assertThat(sku.get("inventory")).isEqualTo(List.of(Map.of("warehouse_id", "warehouse-1", "quantity", 12)));
         }
-        assertThat(result.providerResponse()).containsEntry("skuCount", 6).containsEntry("attributeImageCount", 2L)
+        assertThat(result.providerResponse()).containsEntry("skuCount", skuCount).containsEntry("attributeImageCount", (long) skuCount / matrix.sizesPerColor())
                 .containsEntry("verification", "CONFIRMED_BY_GET_PRODUCT");
-        assertThat(((Map<?, ?>) result.providerResponse().get("remoteSkuIds")).size()).isEqualTo(6);
+        assertThat(((Map<?, ?>) result.providerResponse().get("remoteSkuIds")).size()).isEqualTo(skuCount);
     }
 
     @Test

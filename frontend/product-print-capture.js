@@ -952,7 +952,7 @@
         method: 'POST', body, headers: {'X-Commerce-Module': 'CAPTURE'}
       });
       if (!current()) return;
-      await openProductBulkUpload('', {...draft, printProduction: true}, current);
+      await openProductBulkUpload('', {...draft, printProduction: true, printTemplateOnly: true}, current);
       if (current()) status('production-status');
     } catch (error) {
       if (current()) {
