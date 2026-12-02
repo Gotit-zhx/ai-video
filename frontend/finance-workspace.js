@@ -1028,10 +1028,10 @@
     if(!allOrderView())trend(grid,(view==='settlements'?[selectedKind]:allowedKinds).map(k=>[k,kinds[k]]),routes[view]+'趋势',selectedKind==='PENDING'?'尚无结算日期，按订单日期显示预估净额':'按结算账单日期及当前展示币种统计',12);
     else footnote(parent,'按店铺时区的下单日期查询全部已抓取官方订单，包含已取消、未结算及跨月结算订单。首次结算日期单列；财务总览的收入、利润和成本仍按结算口径统计。');
     if(selectedKind==='FEE'){
-      const detail=card(parent,'已结算平台费用构成','正数为扣减，负数为补贴或返还；商家优惠与退款已计入销售收入',12);
+      const detail=card(parent,'已结算平台费用构成','正数为返还或补贴，负数为扣减；商家优惠与退款已计入销售收入',12);
       reportExportButton('全体导出',detail.h,()=>globalThis.FinanceReportExports
         ?FinanceReportExports.submit('FEE_MATRIX',filters):globalThis.FinanceFeeExports?.open(),'FEE_MATRIX',{...filters});
-      table(detail.n,['费用项目','金额（'+(data.filters.displayCurrency||data.filters.currency)+'）','记录数'],(data.fees||[]).filter(r=>Number(r.amount)!==0).map(r=>[feeName(r.category),number(r.amount),number(r.records)]));
+      table(detail.n,['费用项目','金额（'+(data.filters.displayCurrency||data.filters.currency)+'）','记录数'],(data.fees||[]).filter(r=>Number(r.amount)!==0).map(r=>[feeName(r.category),number(-Number(r.amount)),number(r.records)]));
     }
     if(run!==generation)return;
     if(result.productCosts)data.productCosts=result.productCosts;
