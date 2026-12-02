@@ -54,6 +54,44 @@ class ShopeeAttributeResolverTest {
         verify(resolver).inferMissing(capture, List.of(), "SHOPEE:42", Map.of(), List.of(configured), List.of(definition));
     }
 
+    @Test void matchesFrozenMaterialAgainstTheTargetCategoryAndPreservesOtherAttributes() {
+        var other = Map.of("attribute_id",7,"attribute_value_list",List.of(Map.of("value_id",2)));
+        var staleMaterial = Map.of("attribute_id",10,"attribute_value_list",List.of(Map.of("value_id",1)));
+        var options = List.of(Map.of("name","Cotton Blend","value_id",1), Map.of("name","Blended Fabric","value_id",9));
+        assertThat(prepareWithMaterial("混纺", options, List.of(other, staleMaterial)))
+                .isEqualTo(List.of(other,Map.of("attribute_id",10,"attribute_value_list",
+                        List.of(Map.of("value_id",9,"original_value_name","Blended Fabric")))));
+    }
+
+    @Test void declinesMoreSpecificOrAmbiguousOfficialMaterialChoices() {
+        for (var options : List.of(List.of(Map.of("name","Cotton Blend","value_id",1)),
+                List.of(Map.of("name","Blend","value_id",1),Map.of("name","Mixed Fibers","value_id",2)))) {
+            assertThatThrownBy(() -> prepareWithMaterial("混纺", options, List.of()))
+                    .hasMessageContaining("混纺").hasMessageContaining("材质");
+        }
+    }
+
+    @Test void emptyTemplateMaterialKeepsOptionalMaterialUnset() {
+        assertThat(prepareWithMaterial("", List.of(Map.of("name","Cotton","value_id",1)), List.of())).isEmpty();
+    }
+
+    private List<?> prepareWithMaterial(String material, List<?> options, List<?> supplied) {
+        var client = mock(ShopeeOfficialClient.class);
+        var connection = mock(com.yingdao.aicommerce.shop.application.MarketplaceAccess.Connection.class);
+        var shop = mock(com.yingdao.aicommerce.shop.domain.Shop.class);
+        when(connection.shop()).thenReturn(shop);
+        when(shop.getOrganizationId()).thenReturn("org");
+        var capture = mock(ProductCapture.class);
+        when(capture.getOrganizationId()).thenReturn("org");
+        var property = Map.of("attribute_id",10,"name","材质","mandatory",false,"attribute_value_list",options);
+        when(client.shopGet(eq("/api/v2/product/get_attribute_tree"),eq(connection),anyMap())).thenReturn(
+                Map.of("response",Map.of("list",List.of(Map.of("category_id",42,"attribute_tree",List.of(property))))));
+        var resolver = new ShopeeAttributeResolver(client,null,null,null,null,new ObjectMapper(),
+                "http://unused.invalid","unused",System.getProperty("java.io.tmpdir"));
+        return resolver.prepare(capture,List.of(),connection,42,
+                Map.of("printListingProfile",Map.of("material",material),"productAttributes",supplied));
+    }
+
     @Test void fixedCommerceOriginalReadsAuthorizedArchiveInsteadOfPublicUrl() {
         var h=new Images();String url=CommercePublicationDrafts.PREFIX+"tenant/key";
         var image=h.image("org","capture",url+"?original",url);

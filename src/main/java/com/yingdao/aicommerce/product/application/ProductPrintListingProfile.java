@@ -1,5 +1,6 @@
 package com.yingdao.aicommerce.product.application;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.yingdao.aicommerce.common.exception.BusinessException;
 import com.yingdao.aicommerce.product.domain.ProductCapture;
 import com.yingdao.aicommerce.product.domain.ProductCaptureSku;
@@ -18,7 +19,19 @@ import java.util.Objects;
 /** Listing facts entered on a V2 style template and frozen for each target shop. */
 public record ProductPrintListingProfile(String platform, String region, String title, BigDecimal price,
                                          Integer stock, String categoryId, String brandId, String brandName,
-                                         List<Attribute> attributes) {
+                                         List<Attribute> attributes,
+                                         @JsonInclude(JsonInclude.Include.NON_EMPTY)
+                                         String material) {
+    public ProductPrintListingProfile(String platform, String region, String title, BigDecimal price,
+                                      Integer stock, String categoryId, String brandId, String brandName,
+                                      List<Attribute> attributes) {
+        this(platform, region, title, price, stock, categoryId, brandId, brandName, attributes, null);
+    }
+
+    ProductPrintListingProfile withMaterial(String value) {
+        return new ProductPrintListingProfile(platform, region, title, price, stock, categoryId, brandId, brandName, attributes, value);
+    }
+
     static final String PROFILES = "printListingProfiles";
     static final String STYLE = "printListingStyle";
     static final String SNAPSHOT = "printListingProfile";
@@ -50,7 +63,7 @@ public record ProductPrintListingProfile(String platform, String region, String 
             Integer stock = profile.stock();
             if (stock != null && (stock < 0 || stock > 99999)) throw bad("库存须为 0 至 99999 的整数");
             result.add(new ProductPrintListingProfile(platform, region, title, price, stock, category, brand,
-                    brandName, normalizeAttributes(profile.attributes())));
+                    brandName, normalizeAttributes(profile.attributes()), text(profile.material(), 128, "材质")));
         }
         return List.copyOf(result);
     }
@@ -136,6 +149,12 @@ public record ProductPrintListingProfile(String platform, String region, String 
     public static List<ProductCaptureSku> applyOffer(List<ProductCaptureSku> skus, Map<String, Object> request, ObjectMapper json) {
         var selected = selected(request, json);
         return selected == null ? skus : skus.stream().map(sku -> sku.withListingOffer(selected.price(), selected.stock())).toList();
+    }
+
+    public static String material(Map<String, Object> request) {
+        if (request.get(SNAPSHOT) instanceof Map<?,?> profile && profile.get("material") instanceof String value)
+            return text(value, 128, "材质");
+        return "";
     }
 
     public static boolean templateOffer(Map<String, Object> request) {

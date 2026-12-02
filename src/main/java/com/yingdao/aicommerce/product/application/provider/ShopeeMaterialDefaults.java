@@ -1,12 +1,13 @@
 package com.yingdao.aicommerce.product.application.provider;
 
 import com.yingdao.aicommerce.common.exception.BusinessException;
+import com.yingdao.aicommerce.product.application.ProductPrintListingProfile;
 import com.yingdao.aicommerce.shop.application.MarketplaceAccess;
 import com.yingdao.aicommerce.shop.infrastructure.ShopeeOfficialClient;
 import org.springframework.http.HttpStatus;
 import java.util.*;
 
-/** Resolve merchant-requested cotton default against the destination category. */
+/** Match material choices against the destination category attribute tree. */
 final class ShopeeMaterialDefaults {
     static List<?> prepare(ShopeeOfficialClient client, MarketplaceAccess.Connection connection,
                            long categoryId, Map<String,Object> request) {
@@ -22,10 +23,35 @@ final class ShopeeMaterialDefaults {
             throw failure("Shopee 类目属性响应不完整，无法确认默认材质");
         for (Object entry : categories) {
             if (entry instanceof Map<?,?> category && String.valueOf(categoryId).equals(String.valueOf(category.get("category_id")))
-                    && category.get("attribute_tree") instanceof List<?> definitions)
-                return resolve(supplied instanceof List<?> values ? values : List.of(), definitions);
+                    && category.get("attribute_tree") instanceof List<?> definitions) {
+                List<?> current = supplied instanceof List<?> values ? values : List.of();
+                String material = ProductPrintListingProfile.material(request);
+                return material.isBlank() ? resolve(current, definitions) : fromTemplate(current, definitions, material);
+            }
         }
         throw failure("Shopee 未返回目标类目属性，无法确认默认材质");
+    }
+
+    static List<?> fromTemplate(List<?> supplied, List<?> definitions, String material) {
+        if (material.isBlank()) return supplied;
+        var attributes = definitions.stream().filter(Map.class::isInstance).map(row -> (Map<?,?>) row)
+                .filter(row -> Set.of("material", "fabric", "材质", "材質", "面料", "材料")
+                        .contains(String.valueOf(row.get("name")).strip().toLowerCase(Locale.ROOT))).toList();
+        if (attributes.size() != 1 || !(attributes.getFirst().get("attribute_id") instanceof Number id)
+                || !(attributes.getFirst().get("attribute_value_list") instanceof List<?> options))
+            throw failure("Shopee 当前类目无法匹配模板材质「" + material + "」，请核对类目和材质");
+        String materialName = ListingMaterialNames.canonical(material);
+        var matches = options.stream().filter(Map.class::isInstance).map(row -> (Map<?,?>) row)
+                .filter(row -> row.get("name") instanceof String name && materialName.equals(ListingMaterialNames.canonical(name)))
+                .toList();
+        if (matches.size() != 1 || !(matches.getFirst().get("value_id") instanceof Number valueId))
+            throw failure("Shopee 当前类目无法唯一匹配模板材质「" + material + "」，请核对官方材质选项");
+        List<Object> result = new ArrayList<>(supplied);
+        result.removeIf(row -> row instanceof Map<?,?> attribute
+                && id.toString().equals(String.valueOf(attribute.get("attribute_id"))));
+        result.add(Map.of("attribute_id", id, "attribute_value_list", List.of(Map.of(
+                "value_id", valueId, "original_value_name", matches.getFirst().get("name")))));
+        return result;
     }
 
     static List<?> resolve(List<?> supplied, List<?> definitions) {

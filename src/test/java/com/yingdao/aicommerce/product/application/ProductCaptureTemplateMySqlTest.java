@@ -103,6 +103,23 @@ class ProductCaptureTemplateMySqlTest {
         assertEquals(HttpStatus.NOT_FOUND,assertThrows(BusinessException.class,()->service.image(image,other)).getStatus());
         assertEquals(HttpStatus.NOT_FOUND,assertThrows(BusinessException.class,()->service.save(UUID.randomUUID().toString(),input,other)).getStatus());
     }
+    @Test void templateMaterialSurvivesOlderClientsAndCanBeClearedExplicitly() {
+        String id = UUID.randomUUID().toString();
+        var original = value(0, "A12", upload()).variants().getFirst();
+        var profile = new ProductPrintListingProfile("TIKTOK_SHOP", "PH", "", null, null, "", "", "", List.of());
+        java.util.function.Function<String, ProductCaptureTemplateService.Variant> withMaterial = material ->
+                new ProductCaptureTemplateService.Variant(original.id(), original.name(), original.imageId(),
+                        original.colors(), original.styleCode(), List.of(), List.of(profile.withMaterial(material)));
+        var saved = service.save(id, new ProductCaptureTemplateService.Save(0,"A12","",List.of(withMaterial.apply("混纺"))),owner);
+        var previousClient = service.save(id,new ProductCaptureTemplateService.Save(saved.version(),"A12","",
+                List.of(withMaterial.apply(null))),owner);
+        assertEquals("混纺", previousClient.variants().getFirst().listingProfiles().getFirst().material());
+        service.save(id,new ProductCaptureTemplateService.Save(previousClient.version(),"A12","",
+                List.of(withMaterial.apply(""))),owner);
+        var material = service.get(id,owner).variants().getFirst().listingProfiles().getFirst().material();
+        assertTrue(material == null || material.isEmpty());
+    }
+
     @Test void savesIndependentColorSizesAndPreservesThemOnOlderClientWrites() {
         String id = UUID.randomUUID().toString();
         String image = upload();

@@ -159,7 +159,7 @@ public class TikTokShopOfficialPublishingProvider implements ProductPublishingPr
         boolean templateOffer = com.yingdao.aicommerce.product.application.ProductPrintListingProfile.templateOffer(request);
         List<Map<String, Object>> productAttributes = attributeResolver.resolve(connection, capture,
                 categoryId, categoryVersion, request.get("productAttributes"), referenceImages,
-                templateOffer ? listingAttributeVision : null);
+                templateOffer ? listingAttributeVision : null, com.yingdao.aicommerce.product.application.ProductPrintListingProfile.material(request));
         String publishTitle = templateOffer && capture.getTitle().isBlank()
                 ? listingTitles.generatePrintTitle(capture, referenceImages, "TIKTOK_SHOP") : capture.getTitle();
         Map<String, Object> categoryRules = client.apiGet(

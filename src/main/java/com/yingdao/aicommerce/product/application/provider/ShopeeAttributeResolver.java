@@ -53,7 +53,10 @@ public class ShopeeAttributeResolver {
         boolean templateOffer = com.yingdao.aicommerce.product.application.ProductPrintListingProfile.templateOffer(request);
         List<?> current = supplied instanceof List<?> list ? list : List.of();
         Map<String,Object> normalized = templateOffer ? Map.of() : normalized(capture);
-        if (!templateOffer) {
+        if (templateOffer) {
+            current = ShopeeMaterialDefaults.fromTemplate(current, definitions,
+                    com.yingdao.aicommerce.product.application.ProductPrintListingProfile.material(request));
+        } else {
             current = ShopeeMaterialDefaults.resolve(current, definitions);
             current = ShopeeAttributeFacts.resolve(current, definitions, normalized, capture.getTitle());
         }

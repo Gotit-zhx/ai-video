@@ -421,7 +421,8 @@
       grid.append(regionField, title, priceLabel,
         profileField('每个 SKU 的库存', inputFor(profile, 'stock', {type:'number', min:'0', max:'99999', step:'1'})),
         categoryRow, profileField('品牌编号（留空为无品牌）', inputFor(profile, 'brandId', {maxLength:19, inputMode:'numeric'})),
-        profileField('品牌名称', inputFor(profile, 'brandName', {maxLength:128})));
+        profileField('品牌名称', inputFor(profile, 'brandName', {maxLength:128})),
+        profileField('材质', inputFor(profile, 'material', {maxLength:128})));
       panel.append(heading, grid);
       container.append(panel);
     }

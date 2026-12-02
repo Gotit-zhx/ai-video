@@ -48,6 +48,7 @@ async function workspace(t, store, canEdit = true) {
   const tiktok = get('#ct-listing-tab-tiktok');
   const panel = tab => document.getElementById(tab.getAttribute('aria-controls'));
   const title = tab => panel(tab).querySelector('input[maxlength="255"]');
+  const material = tab => [...panel(tab).querySelectorAll('label')].find(label => label.textContent === '材质')?.control;
   const region = tab => panel(tab).querySelector('.ct-listing-region');
   const visible = () => [...root.querySelectorAll('[role="tabpanel"]:not([hidden])')];
   const input = (node, value) => {
@@ -60,7 +61,7 @@ async function workspace(t, store, canEdit = true) {
     select.value = value;
     select.dispatchEvent(new window.Event('change', { bubbles: true }));
   };
-  return { document, writes, get, shopee, tiktok, panel, title, region, visible, input, key, chooseRegion };
+  return { document, writes, get, shopee, tiktok, panel, title, material, region, visible, input, key, chooseRegion };
 }
 
 test('capture template shows one platform and saves both platforms together after switching', async t => {
@@ -112,14 +113,45 @@ test('the station picker configures one site per platform and edits the existing
   h.chooseRegion(h.tiktok, 'MY');
   assert.equal(h.document.activeElement, h.title(h.tiktok));
   h.input(h.title(h.tiktok), 'New TikTok shirt');
+  assert.equal(h.material(h.tiktok).value, '');
+  h.input(h.material(h.tiktok), 'Cotton');
   h.chooseRegion(h.tiktok, 'TH');
   assert.equal(h.panel(h.tiktok).querySelectorAll('.ct-listing-profile').length, 1);
   h.get('#ct-save').click();
   await new Promise(setImmediate);
   assert.deepEqual(h.writes[0].variants[0].listingProfiles.map(({ platform, region, title }) => [platform, region, title]),
     [['SHOPEE', 'PH', 'Shopee shirt'], ['TIKTOK_SHOP', 'TH', 'New TikTok shirt']]);
+  assert.equal(h.writes[0].variants[0].listingProfiles[1].material, 'Cotton');
 
   assert.doesNotMatch(h.panel(h.tiktok).textContent, /删除此站点/);
+});
+
+test('material is editable in listing details, independent for each platform and site, and survives reload', async t => {
+  const store = {template: storedTemplate()};
+  const profiles = store.template.variants[0].listingProfiles;
+  profiles[1].material = 'Linen';
+  profiles.push({...profiles[1], region:'TH', material:'Silk'});
+  const h = await workspace(t, store);
+  assert.ok(h.material(h.shopee), 'listing details must expose the material field');
+  assert.equal(h.material(h.shopee).closest('.ct-listing-section'), h.get('.ct-listing-section'));
+  assert.equal(h.material(h.shopee).closest('details'), null);
+  assert.equal(h.material(h.shopee).value, '');
+  h.input(h.material(h.shopee), '混纺');
+  h.tiktok.click();
+  assert.equal(h.material(h.tiktok).value, 'Linen');
+  h.chooseRegion(h.tiktok, 'TH');
+  assert.equal(h.material(h.tiktok).value, 'Silk');
+  h.input(h.material(h.tiktok), 'Cotton');
+  h.shopee.click();
+  assert.equal(h.material(h.shopee).value, '混纺');
+  h.get('#ct-save').click();
+  await new Promise(setImmediate);
+  assert.deepEqual(h.writes[0].variants[0].listingProfiles.map(profile => profile.material), ['混纺','Linen','Cotton']);
+  const reopened = await workspace(t, store);
+  assert.equal(reopened.material(reopened.shopee).value, '混纺');
+  reopened.tiktok.click();
+  reopened.chooseRegion(reopened.tiktok, 'TH');
+  assert.equal(reopened.material(reopened.tiktok).value, 'Cotton');
 });
 
 test('listing profiles hide attribute editing and preserve existing attributes on save', async t => {

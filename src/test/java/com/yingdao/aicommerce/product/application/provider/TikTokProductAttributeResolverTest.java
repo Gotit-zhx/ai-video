@@ -24,6 +24,30 @@ class TikTokProductAttributeResolverTest {
     private final TikTokProductAttributeResolver resolver = new TikTokProductAttributeResolver(client, mapper);
 
     @Test
+    void templateBlendUsesOfficialValueOrAllowedCustomTextAndOverridesEarlierMaterial() {
+        var shop = mock(Shop.class);
+        when(shop.getShopCipher()).thenReturn("cipher");
+        var connection = new MarketplaceAccess.Connection(shop, new MarketplaceAccess.TokenSet(
+                "access", "refresh", Instant.now(), Instant.now(), List.of()));
+        var vision = mock(ShopeeAttributeResolver.class);
+        var material = property("100157", "Material", true, "11", "Cotton Blend");
+        material.put("is_customizable", true);
+        when(client.apiVersion()).thenReturn("202309");
+        when(client.apiGet(anyString(), anyString(), anyString(), anyMap()))
+                .thenReturn(Map.of("data", Map.of("attributes", List.of(material))));
+        var previous = List.of(attribute("100157", "11"));
+        assertThat(resolver.resolve(connection, capture(Map.of()), "601302", "v2", previous, List.of(), vision, "混纺"))
+                .containsExactly(Map.of("id", "100157", "values", List.of(Map.of("name", "Blended Fabric"))));
+        material.put("is_customizable", false);
+        assertThatThrownBy(() -> resolver.resolve(connection, capture(Map.of()), "601302", "v2", previous, List.of(), vision, "混纺"))
+                .hasMessageContaining("不接受模板材质");
+        material.put("values", List.of(Map.of("id", "12", "name", "Blended Fabric")));
+        assertThat(resolver.resolve(connection, capture(Map.of()), "601302", "v2", previous, List.of(), vision, "混纺"))
+                .containsExactly(attribute("100157", "12"));
+        verifyNoInteractions(vision);
+    }
+
+    @Test
     void readsTheTargetShopLeafDefinitionsWithTheExactCategoryVersion() {
         Shop shop = mock(Shop.class);
         when(shop.getShopCipher()).thenReturn("target-shop-cipher");

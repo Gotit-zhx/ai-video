@@ -163,7 +163,9 @@ public class ProductCaptureTemplateService {
         if (variant == null) return input;
         boolean missingColorSizes = variant.colors() != null && variant.colors().stream()
                 .anyMatch(color -> color != null && color.sizes() == null);
-        if (!missingColorSizes && variant.sizes() != null && variant.listingProfiles() != null) return input;
+        var profiles = variant.listingProfiles();
+        boolean missingMaterial = profiles != null && profiles.stream().anyMatch(p -> p != null && p.material() == null);
+        if (!missingColorSizes && variant.sizes() != null && profiles != null && !missingMaterial) return input;
         var stored = view(row(id, user.organizationId()), user.organizationId(), false).variants().stream()
                 .filter(candidate -> Objects.equals(candidate.id(), variant.id())).findFirst();
         if (stored.isEmpty()) return input;
@@ -177,10 +179,18 @@ public class ProductCaptureTemplateService {
                     ? new Color(color.id(), color.name(), color.hex(), color.colorCode(), storedSizes.get(color.id()))
                     : color).toList();
         }
+        if (missingMaterial) {
+            var storedMaterials = new java.util.HashMap<String, String>();
+            for (var profile : stored.get().listingProfiles()) {
+                storedMaterials.put(profile.platform() + ":" + profile.region(), profile.material());
+            }
+            profiles = profiles.stream().map(p -> p != null && p.material() == null
+                    ? p.withMaterial(storedMaterials.get(p.platform() + ":" + p.region())) : p).toList();
+        }
         var merged = new Variant(variant.id(), variant.name(), variant.imageId(),
                 colors, variant.styleCode(),
                 variant.sizes() == null ? stored.get().sizes() : variant.sizes(),
-                variant.listingProfiles() == null ? stored.get().listingProfiles() : variant.listingProfiles());
+                profiles == null ? stored.get().listingProfiles() : profiles);
         return new Save(input.version(), input.name(), input.description(), List.of(merged), input.draft());
     }
 

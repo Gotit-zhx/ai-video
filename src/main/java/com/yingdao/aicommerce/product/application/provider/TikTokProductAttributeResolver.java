@@ -88,6 +88,12 @@ public final class TikTokProductAttributeResolver {
     List<Map<String,Object>> resolve(MarketplaceAccess.Connection connection, ProductCapture capture,
                                       String categoryId, String categoryVersion, Object suppliedAttributes,
                                       List<ProductCaptureImage> images, ShopeeAttributeResolver vision) {
+        return resolve(connection, capture, categoryId, categoryVersion, suppliedAttributes, images, vision, "");
+    }
+
+    List<Map<String,Object>> resolve(MarketplaceAccess.Connection connection, ProductCapture capture,
+                                      String categoryId, String categoryVersion, Object suppliedAttributes,
+                                      List<ProductCaptureImage> images, ShopeeAttributeResolver vision, String material) {
         if (categoryId == null || !categoryId.matches("[0-9]+")) throw conflict("TikTok Shop 目标叶子类目 ID 无效");
         if (categoryVersion == null || !Set.of("v1", "v2").contains(categoryVersion)) throw conflict("TikTok Shop 目标类目版本无效");
         Map<String, Object> response = client.apiGet(
@@ -98,16 +104,16 @@ public final class TikTokProductAttributeResolver {
         if (!(definitions instanceof List<?> list)) throw conflict("TikTok Shop 官方类目属性响应缺少 attributes，未创建商品");
         MissingAttributeFiller fill = vision == null ? null : (missing, resolved) ->
                 inferMissing(vision, capture, images, categoryId + ":" + categoryVersion, missing, resolved);
-        return resolveFromDefinitions(capture, list, suppliedAttributes, fill);
+        return resolveFromDefinitions(capture, list, suppliedAttributes, fill, material);
     }
 
     public List<Map<String, Object>> resolveFromDefinitions(ProductCapture capture, List<?> definitions,
                                                             Object suppliedAttributes) {
-        return resolveFromDefinitions(capture, definitions, suppliedAttributes, null);
+        return resolveFromDefinitions(capture, definitions, suppliedAttributes, null, "");
     }
 
     private List<Map<String,Object>> resolveFromDefinitions(ProductCapture capture, List<?> definitions,
-                                                            Object suppliedAttributes, MissingAttributeFiller fill) {
+                                                            Object suppliedAttributes, MissingAttributeFiller fill, String material) {
         Map<String, Map<String, Object>> properties = new LinkedHashMap<>();
         for (Object raw : definitions) {
             Map<String, Object> definition = object(raw);
@@ -121,6 +127,14 @@ public final class TikTokProductAttributeResolver {
         }
         Map<String, List<String>> source = sourceAttributes(capture);
         Map<String, List<Map<String, Object>>> resolved = new LinkedHashMap<>();
+        if (!material.isEmpty()) {
+            var materialProperties = properties.values().stream().filter(p -> "material".equals(propertyName(name(p)))).toList();
+            if (materialProperties.size() != 1) throw conflict("TikTok Shop 目标类目没有可确认的材质属性，请核对模板类目");
+            var property = materialProperties.getFirst();
+            var value = matchName(property, ListingMaterialNames.english(material));
+            if (value == null) throw conflict("TikTok Shop 目标类目不接受模板材质「" + material + "」，请在模板中修改");
+            resolved.put(text(property.get("id")), List.of(value));
+        }
         if (suppliedAttributes != null && !(suppliedAttributes instanceof List<?>)) {
             throw conflict("TikTok Shop 商品属性参数必须是列表");
         }
@@ -130,6 +144,7 @@ public final class TikTokProductAttributeResolver {
                 String id = text(attribute.get("id"));
                 Map<String, Object> definition = properties.get(id);
                 if (definition == null) throw conflict("TikTok Shop 商品属性不属于目标类目：" + (id == null ? "缺少属性 ID" : id));
+                if (!material.isEmpty() && "material".equals(propertyName(name(definition)))) continue;
                 if (resolved.containsKey(id)) throw conflict("TikTok Shop 商品属性重复：" + name(definition));
                 List<Map<String, Object>> values = suppliedValues(definition, attribute.get("values"));
                 if (values.isEmpty()) throw conflict("TikTok Shop 商品属性缺少有效值：" + name(definition));
@@ -359,6 +374,7 @@ public final class TikTokProductAttributeResolver {
     }
     private static String propertyName(String value) { return PROPERTY_NAMES.getOrDefault(normalize(value), normalize(value)); }
     private static String valueName(String property, String value) {
+        if ("material".equals(property)) value = ListingMaterialNames.canonical(value);
         return VALUE_NAMES.getOrDefault(property, Map.of()).getOrDefault(normalize(value), normalize(value));
     }
     private static Map<String, String> aliases(String[][] groups) {
