@@ -142,7 +142,14 @@ public class FinanceOrderCharges {
     }
     public Map<String,Object> workspace(Scope s,String group,int page,Filter filter,String numbers){
         new FinanceGroups(repo).require(s,group,false);
-        var imports=repo.jdbc().queryForList("SELECT id,source_name,row_count,created_at FROM finance_charge_imports WHERE organization_id=? AND group_id=? ORDER BY created_at DESC,id",s.organizationId(),group);
+        var imports=repo.jdbc().queryForList("""
+            SELECT i.id,i.source_name,i.row_count,i.created_at,
+              COALESCE((SELECT SUM(r.service_fee_cny) FROM finance_charge_rows r
+                WHERE r.organization_id=i.organization_id AND r.group_id=i.group_id AND r.import_id=i.id),0) service_fee_cny
+            FROM finance_charge_imports i
+            WHERE i.organization_id=? AND i.group_id=?
+            ORDER BY i.created_at DESC,i.id
+            """,s.organizationId(),group);
         var rules=List.<Map<String,Object>>of();
         var count=repo.jdbc().queryForMap("SELECT COUNT(*) records,COALESCE(SUM(matched_shop_id IS NULL),0) unmatched,COALESCE(SUM(service_fee_cny),0) service_fee_cny FROM finance_charge_rows WHERE organization_id=? AND group_id=?",s.organizationId(),group);
         var sourceQuery=FinanceRecordSearch.orders(new FinanceRepository.Query("organization_id=? AND group_id=?",List.of(s.organizationId(),group)),"order_id",numbers);
