@@ -34,6 +34,10 @@
 .fc-metric>span{font-size:11px;color:var(--fi-muted,#8190a8)}
 .fc-metric strong{display:block;font-size:23px;font-weight:650;letter-spacing:-.6px;margin:5px 0}
 .fc-metric:last-child strong{font-size:21px;color:#8290ac}
+.fq-workspace .fq-brush-metrics{grid-template-columns:repeat(3,minmax(0,1fr))}
+.fq-workspace .fq-brush-metrics .fc-metric strong{color:#000;overflow-wrap:anywhere}
+[data-theme=dark] .fq-workspace .fq-brush-metrics .fc-metric strong{color:var(--fi-ink,#e0e7f5)}
+@media(max-width:650px){.fq-workspace .fq-brush-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .fc-metric small{display:block;font-size:10px;color:var(--fi-muted,#8190a8);line-height:1.5}
 .fc-tabs{display:flex;gap:5px;border-bottom:1px solid var(--fi-border,#e8edf5)}
 .finance-workspace .fc-tabs button{display:flex;align-items:center;gap:9px;padding:12px 18px;border:0;border-bottom:2px solid transparent;border-radius:0;background:transparent;color:#8490a8;min-height:44px}
