@@ -1,5 +1,6 @@
 package com.yingdao.aicommerce.shop.infrastructure;
 import com.yingdao.aicommerce.product.application.SafeProductImageUrl;
+import com.yingdao.aicommerce.product.domain.ProductCaptureImage;
 import org.springframework.stereotype.Component;
 import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManagerBuilder;
 import org.apache.hc.client5.http.impl.classic.HttpClients;
@@ -41,8 +42,16 @@ public class MarketplaceImageDownloader {
         if(url.startsWith(commercePrefix)){
             if(image==null||!url.equals(image.getProcessedUrl()))throw new MarketplaceApiException("发布图片不属于已固定的裂变商品");
             int copies=java.util.Objects.requireNonNullElse(commerceDb.queryForObject("SELECT COUNT(*) FROM commerce_source_copies WHERE organization_id=? AND capture_id=?",Integer.class,image.getOrganizationId(),image.getCaptureId()),0);
-            if(copies==0&&(!(url+"?original").equals(image.getOriginalUrl())||commerceDb.queryForObject("SELECT COUNT(*) FROM commerce_batch_publications WHERE organization_id=? AND capture_id=?",Integer.class,image.getOrganizationId(),image.getCaptureId())==0))throw new MarketplaceApiException("发布图片不属于已固定的裂变商品");
-            var ref=commerceArchive.read(image.getOrganizationId(),url.substring(commercePrefix.length()));
+            String storageKey = url.substring(commercePrefix.length());
+            if (copies == 0) {
+                if (!(url + "?original").equals(image.getOriginalUrl()))
+                    throw new MarketplaceApiException("发布图片不属于已固定的裂变商品");
+                Integer batches = commerceDb.queryForObject("SELECT COUNT(*) FROM commerce_batch_publications WHERE organization_id=? AND capture_id=?",
+                        Integer.class, image.getOrganizationId(), image.getCaptureId());
+                if ((batches == null || batches == 0) && !isPinnedPrintComposition(image, storageKey))
+                    throw new MarketplaceApiException("发布图片不属于已固定的裂变商品");
+            }
+            var ref=commerceArchive.read(image.getOrganizationId(),storageKey);
             return new ImageBinary(java.util.Base64.getDecoder().decode(ref.dataBase64()),ref.mimeType(),".png");
         }
         String prefix=com.yingdao.aicommerce.product.application.ProductWatermarkAssets.PREFIX;
@@ -51,6 +60,34 @@ public class MarketplaceImageDownloader {
         var ref=watermarkAssets.read(image.getOrganizationId(),image.getCaptureId(),image.getId(),url.substring(prefix.length()));
         return new ImageBinary(java.util.Base64.getDecoder().decode(ref.dataBase64()),ref.mimeType(),ref.mimeType().equals("image/png")?".png":ref.mimeType().equals("image/jpeg")?".jpg":".webp");
     }
+    private boolean isPinnedPrintComposition(ProductCaptureImage image, String storageKey) {
+        if (!storageKey.matches("[a-f0-9]{64}/[a-f0-9]{64}")) return false;
+        // Current allocations bind the artwork to the composition bytes. Older allocations bind the
+        // artwork alone, so also require a SKU generated for this draft with the exact archived image.
+        Integer matches = commerceDb.queryForObject("""
+                SELECT COUNT(*) FROM product_capture_images i
+                JOIN product_captures c ON c.organization_id=i.organization_id AND c.id=i.capture_id
+                JOIN product_sku_pattern_codes p ON p.organization_id=c.organization_id
+                    AND p.random_suffix=JSON_UNQUOTE(JSON_EXTRACT(c.raw_data,'$.printSkuSuffix'))
+                WHERE i.organization_id=? AND i.capture_id=? AND i.id=?
+                  AND i.role_name='MAIN' AND i.sort_order=0 AND i.status='PROCESSED'
+                  AND BINARY i.processed_url=? AND BINARY i.original_url=?
+                  AND JSON_UNQUOTE(JSON_EXTRACT(i.source_json,'$.commerceStorageKey'))=?
+                  AND c.data_module='CAPTURE' AND REGEXP_LIKE(c.request_fingerprint,'^[0-9a-f]{64}$','c')
+                  AND BINARY c.idempotency_key=CONCAT('print-production-',c.request_fingerprint)
+                  AND LENGTH(JSON_UNQUOTE(JSON_EXTRACT(c.raw_data,'$.printProductionTemplateId')))>0
+                  AND (p.pattern_key=SHA2(CONCAT('print-composition',CHAR(10),
+                          JSON_UNQUOTE(JSON_EXTRACT(c.raw_data,'$.printResultId')),CHAR(10),?),256)
+                       OR (p.pattern_key=SHA2(CONCAT('print-artwork',CHAR(10),
+                              JSON_UNQUOTE(JSON_EXTRACT(c.raw_data,'$.printResultId'))),256)
+                           AND EXISTS (SELECT 1 FROM product_capture_skus s
+                                WHERE s.organization_id=i.organization_id AND s.capture_id=i.capture_id
+                                  AND s.image_source='COMMERCE_GENERATED' AND BINARY s.image_url=i.original_url)))
+                """, Integer.class, image.getOrganizationId(), image.getCaptureId(), image.getId(),
+                image.getProcessedUrl(), image.getOriginalUrl(), storageKey, storageKey.substring(65));
+        return matches != null && matches > 0;
+    }
+
     public MarketplaceImageDownloader(SafeProductImageUrl validator){
         this(validator,false);
     }
