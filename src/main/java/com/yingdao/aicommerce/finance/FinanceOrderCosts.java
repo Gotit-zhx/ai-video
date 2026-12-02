@@ -17,8 +17,24 @@ public final class FinanceOrderCosts {
                           List<Map<String,Object>> costs,Map<String,Object> settings,Map<String,Object> mappings){}
     record CatalogKey(String organization,String group){}
     record Catalog(String id,List<Map<String,Object>> costs){}
+    private record ManualPriceKey(String warehouse,String id){}
+    private record MatchKey(String sellerSku,String platformSku,boolean allWarehouses){}
     record Lookup(String warehouse,Map<String,Map<String,Object>> codes,Map<String,Set<String>> normalized,
-                  Set<String> allCodes,Map<String,List<Map<String,Object>>> explicitBySku){}
+                  Set<String> allCodes,Map<String,List<Map<String,Object>>> explicitBySku,
+                  Map<ManualPriceKey,Map<String,Object>> manualPrices,
+                  Map<MatchKey,Optional<FinanceCostWorkspace.CostCodeMatch>> matches){
+        // A lookup belongs to one shop and one cost book. Quantities, months and prices stay per line.
+        FinanceCostWorkspace.CostCodeMatch match(String sellerSku,String platformSku,boolean allWarehouses){
+            var key=new MatchKey(sellerSku,platformSku,allWarehouses);
+            var cached=matches.get(key);
+            if(cached!=null)return cached.orElse(null);
+            var result=FinanceCostWorkspace.matchProduct(sellerSku,platformSku,
+                    allWarehouses?allCodes:codes.keySet(),normalized);
+            // Some callers keep a lookup for an entire report. Bound retention for high-cardinality SKUs.
+            if(matches.size()<1024)matches.put(key,Optional.ofNullable(result));
+            return result;
+        }
+    }
     static boolean giftSku(Object sku){return "GIFT".equalsIgnoreCase(text(sku).trim());}
     static boolean hasGift(Map<String,Object> raw){
         return FinanceProductSkus.fromOrder("TIKTOK_SHOP",raw).stream().anyMatch(FinanceOrderCosts::giftSku)
@@ -60,8 +76,13 @@ public final class FinanceOrderCosts {
         String warehouse=resolveWarehouse(context);
         var codes=new LinkedHashMap<String,Map<String,Object>>();var normalized=new LinkedHashMap<String,Set<String>>();
         var allCodes=new LinkedHashSet<String>();
+        var manualPrices=new HashMap<ManualPriceKey,Map<String,Object>>();
         for(var cost:context.costs()){
-            if(!text(cost.get("manualId")).isBlank())continue;
+            String manualId=text(cost.get("manualId"));
+            if(!manualId.isBlank()){
+                manualPrices.putIfAbsent(new ManualPriceKey(text(cost.get("warehouse")),manualId),cost);
+                continue;
+            }
             String code=text(cost.get("sku"));allCodes.add(code);
             normalized.computeIfAbsent(FinanceCostWorkspace.normalizedSku(code),k->new LinkedHashSet<>()).add(code);
             if(warehouse.equals(text(cost.get("warehouse"))))codes.put(code,cost);
@@ -72,7 +93,7 @@ public final class FinanceOrderCosts {
             if(context.groupId().equals(text(mapping.get("groupId")))&&!text(mapping.get("manualCostId")).isBlank()&&entry.getKey().endsWith(suffix))
                 explicitBySku.computeIfAbsent(entry.getKey().substring(0,entry.getKey().length()-suffix.length()),k->new ArrayList<>()).add(mapping);
         }
-        return new Lookup(warehouse,codes,normalized,allCodes,explicitBySku);
+        return new Lookup(warehouse,codes,normalized,allCodes,explicitBySku,manualPrices,new HashMap<>());
     }
     static Map<String,Object> calculate(Map<String,Object> order,Map<String,Object> raw,Context context,Lookup prepared){
         String status=text(order.get("status")),warehouse=prepared==null?resolveWarehouse(context):prepared.warehouse();
@@ -92,7 +113,7 @@ public final class FinanceOrderCosts {
         boolean tk="TIKTOK_SHOP".equals(order.get("platform"));
         var items=rows(raw.get(tk?"line_items":"item_list"));var lines=new ArrayList<Map<String,Object>>();
         var index=prepared==null?lookup(context):prepared;
-        var codes=index.codes();var normalized=index.normalized();var allCodes=index.allCodes();var explicitBySku=index.explicitBySku();
+        var codes=index.codes();var explicitBySku=index.explicitBySku();
         BigDecimal known=BigDecimal.ZERO;int matched=0,fallback=0;
         var seen=new HashMap<String,String>();
         for(var item:items){
@@ -131,19 +152,19 @@ public final class FinanceOrderCosts {
             if(lineWarehouse.isBlank()){line.put("issue","请配置成本仓，无法唯一匹配店铺国家");continue;}
             boolean manual=!saved.isEmpty()&&!FinanceCostWorkspace.automaticMethod(text(saved.get("method")))
                     &&context.groupId().equals(text(saved.get("groupId")));
-            var automatic=FinanceCostWorkspace.matchProduct(seller,sku,codes.keySet(),normalized);
+            var automatic=manual?null:index.match(seller,sku,false);
             String code=manual?text(saved.get("code")):automatic==null?"":automatic.code();
             BigDecimal factor=manual?decimal(saved.get("factor")):automatic!=null&&automatic.bundleQuantity()!=null?BigDecimal.valueOf(automatic.bundleQuantity()):BigDecimal.ONE;
             String manualId=manual?text(saved.get("manualCostId")):"";
             Map<String,Object> selected;
             if(!manualId.isBlank()){
-                selected=context.costs().stream().filter(c->manualId.equals(text(c.get("manualId")))&&lineWarehouse.equals(text(c.get("warehouse")))).findFirst().orElse(Map.of());
+                selected=index.manualPrices().getOrDefault(new ManualPriceKey(lineWarehouse,manualId),Map.of());
                 if(selected.isEmpty()){line.put("issue","关联的手动成本已删除，请重新核对");continue;}
                 code=text(selected.get("sku"));
             }else{
                 if(context.costs().isEmpty()){line.put("issue","店铺分组尚未配置成本资料");continue;}
                 if(code.isBlank()){
-                    var elsewhere=FinanceCostWorkspace.matchProduct(seller,sku,allCodes,normalized);
+                    var elsewhere=index.match(seller,sku,true);
                     line.put("issue",elsewhere!=null?"商品 SKU 与平台 SKU 均未匹配到 "+lineWarehouse+" 的成本；其他仓仅找到 "+elsewhere.code()+"，不能自动使用其他国家成本，请补齐本仓成本或人工确认":
                         "商品 SKU 与平台 SKU 均未匹配到唯一成本型号，请人工确认");continue;
                 }
