@@ -1562,6 +1562,11 @@ class FinanceConfigurationIntegrationTest {
         repo.transaction(()->charges.upload(other,"other",foreign,chargeCsv("BRUSH-001","未匹配","88"),"foreign.csv"));
         var exact=charges.workspace(owner,group,1,null,"BRUSH-001");
         assertEquals(1,number(exact.get("recordTotal")));
+        var files=rows(exact.get("imports"));
+        assertEquals(1,files.size());
+        assertEquals("current.csv",files.getFirst().get("source_name"));
+        assertEquals(0,decimal(files.getFirst().get("service_fee_cny")).compareTo(decimal("18")),
+            "file totals include all its rows regardless of the exact order query and exclude other groups");
         assertEquals(1,number(map(exact.get("sourceSummary")).get("principal_rows")));
         assertEquals(0,decimal(map(exact.get("sourceSummary")).get("service_fee_cny")).compareTo(decimal("7")));
         var multiple=charges.workspace(owner,group,1,null,"BRUSH-001\nBRUSH-002");
