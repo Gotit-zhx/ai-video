@@ -104,12 +104,19 @@
       const shown=data.filters||scope;
       const period=data.periodMarked;
       el('p',`当前筛选 · 首次结算日期 ${shown.start} 至 ${shown.end} · 同一店铺的同一订单只计一次`,content,'fq-description');
-      const metrics=el('div',null,content,'fc-metrics');
+      const metrics=el('div',null,content,'fc-metrics fq-brush-metrics');
       for(const [name,value] of [
         ['已结算刷单订单',period?Number(period.orders).toLocaleString('zh-CN'):'待更新'],
         ['已结算刷单费（¥）',period?money(period.service_fee_cny):'待更新']]){
         const box=el('div',null,metrics,'fc-metric');el('span',name,box);el('strong',value,box);
       }
+      const principal=el('div',null,metrics,'fc-metric');
+      el('span','已结算本金（原币）',principal);
+      const currencies=period?.principal_by_currency;
+      if(!Array.isArray(currencies))el('strong','待更新',principal);
+      else if(!currencies.length)el('strong',period.principal_pending?'待核对':'—',principal);
+      else for(const row of currencies)el('strong',`${row.currency} ${money(row.amount)}`,principal);
+      if(Number(period?.principal_pending)>0)el('small',`${period.principal_pending} 笔本金或币种待核对`,principal);
       if(Number(period?.conflicts)>0)el('p',`另有 ${period.conflicts} 笔已结算订单的费用待核对，上方金额仅含已确认费用。`,content,'fq-callout');
       el('p','刷单订单不计入经营汇总，刷单费单独统计。原始订单、结算及对账记录保留。',content,'fq-description');
       const files=el('section',null,content,'fq-section');el('h4','导入文件核对',files);

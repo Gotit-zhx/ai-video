@@ -1706,7 +1706,12 @@ class FinanceConfigurationIntegrationTest {
                 repo.save(owner,dated(shop,"SETTLEMENT",order+"-adjustment",order,"bill2",LocalDate.of(2026,10,4),"5",Map.of()));
             }
         }
-        repo.transaction(()->charges.upload(owner,"u",group,chargeCsv("marked","Shop period-charge","7"),"first.csv"));
+        String first=new String(chargeCsv("marked","Shop period-charge","7"),java.nio.charset.StandardCharsets.UTF_8);
+        int headerEnd=first.indexOf('\n')+1;
+        var source=new StringBuilder(first.substring(0,headerEnd));
+        for(int i=0;i<55;i++)source.append("missing-").append(i).append(",未匹配店铺,100,3\n");
+        source.append(first.substring(headerEnd));
+        repo.transaction(()->charges.upload(owner,"u",group,source.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8),"first.csv"));
         byte[] second=(new String(chargeCsv("marked","Shop period-charge","7"),java.nio.charset.StandardCharsets.UTF_8)+"\n").getBytes(java.nio.charset.StandardCharsets.UTF_8);
         repo.transaction(()->charges.upload(owner,"u",group,second,"second.csv"));
         repo.transaction(()->{worker.seedAndFill();worker.processBatch(50);return null;});
@@ -1717,6 +1722,14 @@ class FinanceConfigurationIntegrationTest {
             assertEquals(0,decimal(label.get("label_cost_cny")).compareTo(decimal(month==9?"2.5":"0")));
             assertEquals(month==9?1:0,number(marketing.get("orders")));
             assertEquals(0,decimal(marketing.get("service_fee_cny")).compareTo(decimal(month==9?"7":"0")));
+            var principal=rows(marketing.get("principal_by_currency"));
+            assertEquals(month==9?1:0,principal.size());
+            if(month==9){
+                assertEquals("PHP",principal.getFirst().get("currency"));
+                assertEquals(0,decimal(principal.getFirst().get("amount")).compareTo(decimal("100")));
+            }
+            assertEquals(0,number(marketing.get("principal_pending")));
+            assertEquals(List.of("marked","marked"),rows(response.get("rows")).subList(0,2).stream().map(x->text(x.get("order_id"))).toList());
             assertEquals(1,number(map(response.get("marked")).get("orders")),"lifetime and period statistics remain distinguishable");
         }
         repo.transaction(()->{charges.rematch(owner,"u",group);charges.rematch(owner,"u",group);return null;});

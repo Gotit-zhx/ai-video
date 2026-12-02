@@ -160,7 +160,11 @@ public class FinanceOrderCharges {
             """+sourceQuery.where(),sourceQuery.args().toArray());
         long recordTotal=number(sourceSummary.get("records"));
         var sourceArgs=new ArrayList<>(sourceQuery.args());sourceArgs.add((Math.max(1,page)-1L)*50);
-        var rows=repo.jdbc().queryForList("SELECT * FROM finance_charge_rows WHERE "+sourceQuery.where()+" ORDER BY import_id,source_row LIMIT 50 OFFSET ?",sourceArgs.toArray());
+        var rows=repo.jdbc().queryForList("SELECT x.* FROM finance_charge_rows x WHERE "+sourceQuery.where()+"""
+             ORDER BY NOT EXISTS(SELECT 1 FROM finance_marketing_orders m
+                WHERE m.organization_id=x.organization_id AND m.shop_id=x.matched_shop_id AND m.order_id=x.order_id),
+                x.import_id,x.source_row,x.id LIMIT 50 OFFSET ?
+            """,sourceArgs.toArray());
         for(var r:rows){
             var m=matchedRow(s.organizationId(),r);
             r.put("match",m);r.put("source",decode(r.remove("data_json")));
@@ -186,17 +190,46 @@ public class FinanceOrderCharges {
             var costs=new FinanceCostReport(repo).summary(s,scoped,"SETTLED_ORDER");
             result.put("labelSummary",costs);
             var q=repo.query(s,scoped,"r");
-            var period=repo.jdbc().queryForMap("""
-                SELECT COUNT(*) orders,COALESCE(SUM(m.service_fee_cny),0) service_fee_cny,
-                  COALESCE(SUM(m.service_fee_cny IS NULL),0) conflicts
-                FROM finance_marketing_orders m JOIN finance_records r FORCE INDEX(idx_finance_marketing_order)
-                  ON r.organization_id=m.organization_id AND r.shop_id=m.shop_id AND r.order_id=m.order_id
-                WHERE
-                """+FinanceCostReport.firstSettlementIdentity("r",true)+" AND "+q.where(),q.args().toArray());
-            result.put("periodMarked",period);
+            result.put("periodMarked",settledCharges(q,group));
             result.put("filters",Map.of("start",scoped.start(),"end",scoped.end(),"shopId",scoped.shopId(),"platform",scoped.platform(),"groupId",group));
         }
         return result;
+    }
+    private Map<String,Object> settledCharges(FinanceRepository.Query q,String group){
+        var args=new ArrayList<Object>();
+        args.add(group);args.addAll(q.args());
+        var buckets=repo.jdbc().queryForList("""
+            SELECT original.currency,COUNT(*) orders,COALESCE(SUM(m.service_fee_cny),0) service_fee_cny,
+              SUM(m.service_fee_cny IS NULL) conflicts,COUNT(source.principal_native) known_principals,
+              SUM(source.principal_native) principal_native
+            FROM finance_marketing_orders m JOIN finance_records r FORCE INDEX(idx_finance_marketing_order)
+              ON r.organization_id=m.organization_id AND r.shop_id=m.shop_id AND r.order_id=m.order_id
+            LEFT JOIN LATERAL (
+              SELECT NULLIF(MIN(o.currency),'') currency FROM finance_records o FORCE INDEX(idx_finance_marketing_order)
+              WHERE o.organization_id=m.organization_id AND o.shop_id=m.shop_id AND o.order_id=m.order_id
+                AND o.kind='ORDER' AND o.source='API' HAVING COUNT(*)=1
+            ) original ON TRUE
+            LEFT JOIN LATERAL (
+              SELECT CASE WHEN MIN(x.principal_native)=MAX(x.principal_native) THEN MIN(x.principal_native) END principal_native
+              FROM finance_charge_rows x
+              WHERE x.organization_id=m.organization_id AND x.matched_shop_id=m.shop_id
+                AND x.order_id=m.order_id AND x.group_id=?
+            ) source ON TRUE
+            WHERE
+            """+FinanceCostReport.firstSettlementIdentity("r",true)+" AND "+q.where()+" GROUP BY original.currency ORDER BY original.currency",args.toArray());
+        long orders=0,conflicts=0,principalPending=0;
+        BigDecimal fees=BigDecimal.ZERO;
+        var principals=new ArrayList<Map<String,Object>>();
+        for(var bucket:buckets){
+            long count=number(bucket.get("orders")),known=number(bucket.get("known_principals"));
+            orders+=count;conflicts+=number(bucket.get("conflicts"));
+            fees=fees.add(decimal(bucket.get("service_fee_cny")));
+            String currency=text(bucket.get("currency"));
+            principalPending+=currency.isBlank()?count:count-known;
+            if(!currency.isBlank()&&known>0)principals.add(Map.of("currency",currency,"amount",bucket.get("principal_native")));
+        }
+        return Map.of("orders",orders,"service_fee_cny",fees,"conflicts",conflicts,
+            "principal_by_currency",principals,"principal_pending",principalPending);
     }
     @Transactional public void rematch(Scope s,String actor,String group){
         new FinanceGroups(repo).require(s,group,true);
