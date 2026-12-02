@@ -133,17 +133,19 @@ final class FinanceLabelReconciliation {
               AND r.transaction_date BETWEEN ? AND ? AND
             """+INVOICE_GAP,scope.organizationId(),Date.valueOf(filter.end()),Date.valueOf(filter.start()),
                 Date.valueOf(filter.start()),Date.valueOf(filter.end()));
-        long missing=0;
+        var missingByPlatform=new TreeMap<String,Long>();
         // Small consecutive date windows keep each read's working set bounded.
         for(var start=filter.start();!start.isAfter(filter.end());start=start.plusDays(3)){
             var last=start.plusDays(2);
             var window=new Filter(start,last.isAfter(filter.end())?filter.end():last,filter.shopId(),filter.platform(),
                     filter.currency(),filter.granularity(),filter.groupId());
             var match=orders(scope,window,"");
-            missing+=number(repo.jdbc().queryForObject("SELECT COUNT(*) "+SETTLED_SOURCE+match.where(),Long.class,match.args().toArray()));
+            var missing=repo.jdbc().queryForList("SELECT r.platform,COUNT(*) orders "+SETTLED_SOURCE+match.where()+" GROUP BY r.platform",
+                    match.args().toArray());
+            for(var row:missing)missingByPlatform.merge(text(row.get("platform")),number(row.get("orders")),Long::sum);
         }
         return Map.of("invoiceRows",number(invoice.get("invoiceRows")),"emptyReferences",number(invoice.get("emptyReferences")),
-                "orderRows",missing);
+                "orderRows",missingByPlatform.values().stream().mapToLong(Long::longValue).sum(),"orderPlatforms",missingByPlatform);
     }
 
     Map<String,Object> orderPage(Scope scope,Filter filter,String numbers,int page){

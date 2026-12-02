@@ -79,6 +79,7 @@ class FinanceLabelCostsIntegrationTest extends FinanceConfigurationIntegrationTe
             var october=repo.readSnapshot(()->reconciliation.calculate(owner,allOct,revision));
             assertEquals(0,number(october.get("invoiceRows")));
             assertEquals(2,number(october.get("orderRows")));
+            assertEquals(2,number(map(october.get("orderPlatforms")).get("SHOPEE")));
             var missing=rows(reconciliation.orderPage(owner,oct,"",1).get("rows"));
             assertEquals(List.of("needs-label"),missing.stream().map(r->text(r.get("order_id"))).toList());
             assertEquals("2026-10-02",text(missing.getFirst().get("first_settlement_date")));

@@ -109,7 +109,8 @@ assert.equal(d.querySelector('[aria-label="账单匹配店铺"]').value,'');asse
 assert(!button('导入月度账单'));assert(!button('移除'));assert(!button('重试'));assert(!button('重新匹配'));
 w.FinanceLabelCosts.reset();
 const scopedReads=[];
-const reconciliationCounts={invoiceRows:149390,emptyReferences:1,orderRows:233169,confirmedAt:'2026-12-02T09:43:00Z'};
+const reconciliationCounts={invoiceRows:149390,emptyReferences:1,orderRows:233169,
+  orderPlatforms:{SHOPEE:159322,TIKTOK_SHOP:73847},confirmedAt:'2026-12-02T09:43:00Z'};
 let progressState={files:[{...data.files[0],status:'PREPARED',row_count:244742,matched_count:19200,
   unmatched_count:30800,review_count:0,updated_at:'2026-12-02T09:44:00Z'}],
   state:{applied_revision:1},processing:true,activity:{stage:'MATCHING',fileId:'one'}};
@@ -140,6 +141,7 @@ assert(root.querySelector('.fl-gap-detail').textContent.includes('参考号为�
 await click('查看订单明细');
 assert.equal(scopedReads.at(-1).searchParams.get('shopId'),'ph');
 assert(root.querySelector('.fl-gap-detail').textContent.includes('SHOW-MISSING-1'));
+assert(root.querySelector('.fl-gap-detail').textContent.includes('TikTok Shop 73,847 笔'));
 await click('核对明细下一页');
 assert.equal(scopedReads.at(-1).searchParams.get('page'),'2');
 assert(root.querySelector('.fl-gap-detail').textContent.includes('SHOW-MISSING-2'));

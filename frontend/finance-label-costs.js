@@ -12,6 +12,7 @@
     return Number.isNaN(time.getTime())?'—':time.toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false});
   };
   const working=f=>['QUEUED','PARSING','PREPARED','REMOVE_QUEUED'].includes(f.status);
+  const platformName=value=>({SHOPEE:'Shopee',TIKTOK_SHOP:'TikTok Shop'})[value]||value;
   const money=v=>v==null?'—':Number(v).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2});
   const status={QUEUED:'排队中',PARSING:'校验中',PREPARED:'自动匹配中',READY:'已完成',FAILED:'处理失败',EXPIRED:'请重新上传',REMOVE_QUEUED:'移除中'};
   const initialScope=options=>({start:options.filters?.start||options.dates?.start||'',end:options.filters?.end||options.dates?.end||'',
@@ -216,7 +217,11 @@
         if(gaps?.emptyReferences!=null)
           el('p','找不到对应订单 '+count(gaps.invoiceRows-gaps.emptyReferences)+' 行 · 参考号为空 '+count(gaps.emptyReferences)+' 行',panel,'fi-muted');
       }
-      if(view.kind==='orders')el('p','按首次结算日期，核对所有已导入贴单表。',panel,'fi-muted');
+      if(view.kind==='orders'){
+        el('p','按首次结算日期，核对所有已导入贴单表。',panel,'fi-muted');
+        const platforms=Object.entries(gaps?.orderPlatforms||{});
+        if(platforms.length)el('p',platforms.map(([platform,orders])=>platformName(platform)+' '+count(orders)+' 笔').join(' · '),panel,'fi-muted');
+      }
       if(view.kind==='task'){
         const file=data.files.find(f=>f.id===view.file);
         if(file)el('p',file.source_name,panel,'fi-muted');
@@ -236,7 +241,7 @@
       if(!result)return;
       if(view.kind==='orders'){
         table(panel,['平台','店铺','订单号','首次结算日期'],result.rows.map(r=>({key:r.id,
-          cells:[{SHOPEE:'Shopee',TIKTOK_SHOP:'TikTok Shop'}[r.platform]||r.platform,r.shop_name,r.order_id,day(r.first_settlement_date)]})));
+          cells:[platformName(r.platform),r.shop_name,r.order_id,day(r.first_settlement_date)]})));
       }else{
         table(panel,['文件 / 来源位置','订单参考号','仓库','账单日期','金额（¥）','核对结果'],result.rows.map(r=>({
           key:r.import_id+':'+r.source_row,cells:[
