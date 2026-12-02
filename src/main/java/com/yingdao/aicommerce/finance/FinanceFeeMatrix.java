@@ -104,7 +104,7 @@ final class FinanceFeeMatrix {
         notes.add(List.of("店铺范围",filter.shopId().isBlank()?"当前分组与平台下的全部店铺":columns.getFirst()));
         notes.add(List.of("平台",filter.platform().isBlank()?"全部平台":filter.platform()));
         notes.add(List.of("金额口径","平台原币按币种分别列示，不折算人民币，禁止跨币种合计"));
-        notes.add(List.of("费用范围","与已结算平台费用构成一致；按平台结算日期，排除刷单关联费用。正数为返还或补贴，负数为扣减。"));
+        notes.add(List.of("费用范围","与已结算平台费用构成一致。按平台结算日期统计，排除刷单关联费用。正数为返还或补贴，负数为扣减。"));
         notes.add(List.of("记录数","费用记录条数，不等于去重订单数"));
         notes.add(List.of("数据完整性",incomplete?"存在金额未返回的记录，标记待补齐，不提供不完整合计":"0 表示当前已同步记录没有该费用；不代表店铺历史同步全部完成"));
         notes.add(List.of("生成时间",java.time.ZonedDateTime.now(java.time.ZoneId.of("Asia/Shanghai")).toString()));
