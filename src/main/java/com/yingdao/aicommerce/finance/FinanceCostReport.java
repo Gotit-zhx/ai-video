@@ -412,6 +412,55 @@ public final class FinanceCostReport {
         result.put("costAmountSummary",amountSummary);
         result.put("productCosts",costs);return result;
     }
+    Map<String,Object> pendingMatchGaps(Scope scope,Filter filter,String kind,String recordId,String numbers){
+        String selected=scopeKind(kind,!text(recordId).isBlank());
+        if(!Set.of("SETTLED_ORDER","SAMPLE_SETTLED","ORDER","REFUND","REFUND_SETTLED","SETTLEMENT","PENDING","BILL","RECONCILIATION").contains(selected))
+            throw bad("成本来源类型不正确");
+        return repo.readSnapshot(30,()->{
+            var members=text(recordId).isBlank()&&"SETTLED_ORDER".equals(selected)&&FinanceRecordSearch.numbers(numbers).isEmpty()
+                ?repo.dashboardSettledMembers(scope,filter):Optional.<FinanceRepository.Query>empty();
+            var q=members.orElseGet(()->{
+                var filters=text(recordId).isBlank()?repo.query(scope,filter,"r"):
+                    new FinanceRepository.Query("r.organization_id=? AND r.id=? AND "+FinanceRepository.visible("r"),List.of(scope.organizationId(),recordId));
+                filters=FinanceRecordSearch.orders(filters,Set.of("BILL","RECONCILIATION").contains(selected)?"o.order_id":"r.order_id",numbers);
+                return new FinanceRepository.Query(related(selected)+filters.where(),filters.args());
+            });
+            // Materialize each order's flags before grouping so MySQL does not reuse lateral values across orders.
+            var grouped=repo.jdbc().queryForList("""
+                SELECT /*+ NO_MERGE(grouped) */ gap,COUNT(*) orders FROM (
+                  SELECT CASE
+                    WHEN j.order_record_id IS NOT NULL THEN 'QUEUED'
+                    WHEN x.order_record_id IS NULL THEN 'MISSING_ORDER'
+                    WHEN c.order_record_id IS NULL THEN 'NO_RESULT'
+                    WHEN evidence.missing_price AND evidence.no_match THEN 'MIXED'
+                    WHEN evidence.missing_price THEN 'MATCHED_NO_PRICE'
+                    WHEN evidence.no_match THEN 'NO_MATCH'
+                    WHEN evidence.missing_warehouse THEN 'MISSING_WAREHOUSE'
+                    WHEN NOT COALESCE(evidence.has_issue,0) THEN 'UNRECORDED_REASON'
+                    ELSE 'OTHER'
+                  END gap FROM (
+                """+q.where()+"""
+                  ) x
+                  LEFT JOIN finance_order_costs c ON c.order_record_id=x.order_record_id AND c.organization_id=x.organization_id
+                  LEFT JOIN finance_order_cost_jobs j ON j.order_record_id=x.order_record_id AND j.organization_id=x.organization_id AND j.priority<2
+                  LEFT JOIN LATERAL (
+                    SELECT MAX(item.issue LIKE '缺少 % 可用成本价' AND item.code<>'') missing_price,
+                      MAX(item.issue LIKE '%SKU%未匹配到%' OR item.issue LIKE '%未匹配到唯一成本型号%') no_match,
+                      MAX(item.issue LIKE '%请配置成本仓%' OR item.issue LIKE '%无法唯一匹配店铺国家%') missing_warehouse,
+                      MAX(item.issue<>'') has_issue
+                    FROM JSON_TABLE(IF(c.status='INCOMPLETE',c.data_json,JSON_OBJECT()),'$.lines[*]'
+                      COLUMNS(issue VARCHAR(768) PATH '$.issue',code VARCHAR(512) PATH '$.costCode')) item
+                  ) evidence ON TRUE
+                  WHERE j.order_record_id IS NOT NULL OR c.order_record_id IS NULL OR
+                    (c.status NOT IN ('READY','ESTIMATED','EXCLUDED') AND
+                """+zeroPriceReview("c")+"""
+                   =0)
+                ) grouped GROUP BY gap
+                """,q.args().toArray());
+            return Map.of("counts",grouped);
+        });
+    }
+
     static Map<String,Object> selectedAmountSummary(Map<String,Object> totals,String selectedStatus){
         String selected=costStatus(selectedStatus);
         var summary=new LinkedHashMap<String,Object>();

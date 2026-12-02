@@ -24,6 +24,9 @@ public class FinanceCostWorkspace {
     public Map<String,Object> orderCosts(Scope scope,Filter filter,String kind,String recordId,int page,String costStatus,String numbers){
         return new FinanceCostReport(repo).orders(scope,filter,kind,recordId,page,costStatus,numbers);
     }
+    Map<String,Object> pendingMatchGaps(Scope scope,Filter filter,String kind,String recordId,String numbers){
+        return new FinanceCostReport(repo).pendingMatchGaps(scope,filter,kind,recordId,numbers);
+    }
     /** Requested only when opening the operating-cost breakdown, never on every dashboard poll. */
     @Transactional(readOnly=true,timeout=30)
     public Map<String,Object> costSummary(Scope scope,Filter filter,String kind){
