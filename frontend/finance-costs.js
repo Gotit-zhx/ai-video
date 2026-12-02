@@ -668,14 +668,19 @@
           if(run!==loadSequence||!matchGaps.isConnected)return;
           const byReason=new Map(counts.map(({gap,orders})=>[gap,Number(orders)]));
           const labels=[
-            ['MATCHED_NO_PRICE','已匹配型号，缺可用单价'],['NO_MATCH','没有匹配到型号'],
-            ['MIXED','同单既缺单价也有未匹配商品'],['MISSING_WAREHOUSE','待确认成本仓'],
-            ['UNRECORDED_REASON','记录未注明原因'],['OTHER','其他资料待补'],
-            ['NO_RESULT','尚无计算结果'],['MISSING_ORDER','原始订单待同步'],['QUEUED','排队或重算中']
+            ['MISSING_ORDER','原始订单待同步'],
+            ['NO_RESULT','尚无计算结果'],
+            ['QUEUED','排队或重算中'],
+            ['OTHER','其他资料待补'],
+            ['MISSING_WAREHOUSE','待确认成本仓'],
+            ['NO_MATCH','没有匹配到型号'],
+            ['MATCHED_NO_PRICE','已匹配型号，缺可用单价'],
+            ['MIXED','同单既缺单价也有未匹配商品'],
+            ['UNRECORDED_REASON','记录未注明原因']
           ];
           const total=counts.reduce((sum,row)=>sum+Number(row.orders),0);
           gapFeedback.textContent=total===0?'当前范围没有待补齐订单。':
-            '共 '+format(total)+' 单 · '+labels.filter(([key],i)=>i<2||byReason.get(key)>0)
+            '共 '+format(total)+' 单 · '+labels.filter(([key])=>key==='NO_MATCH'||key==='MATCHED_NO_PRICE'||byReason.get(key)>0)
               .map(([key,label])=>label+' '+format(byReason.get(key)||0)+' 单').join(' · ');
           inspectGaps.textContent='刷新待补齐原因';
         }catch(error){
