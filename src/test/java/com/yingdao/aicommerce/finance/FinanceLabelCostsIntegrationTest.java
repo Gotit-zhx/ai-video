@@ -11,6 +11,11 @@ import static com.yingdao.aicommerce.finance.FinanceData.*;
 /** Uses only the disposable finance_qa schema. Whole-file publication and order identity are tested end to end. */
 class FinanceLabelCostsIntegrationTest extends FinanceConfigurationIntegrationTest {
     FinanceLabelCosts labels;Path directory;String group,shop;
+    @org.junit.jupiter.api.BeforeAll @Override void migrate()throws Exception{
+        super.migrate();
+        migration("V168__finance_cost_file_slots.sql");
+        migration("V172__finance_targeted_cost_scans.sql");
+    }
     void fixture()throws Exception{
         directory=Files.createTempDirectory("label-invoice-qa-");labels=new FinanceLabelCosts(repo,service,directory.toString());
         group=service.saveGroup(owner,null,"仓库账单");shop=groupedShop(owner,"labels",group);
@@ -36,6 +41,106 @@ class FinanceLabelCostsIntegrationTest extends FinanceConfigurationIntegrationTe
         assertEquals("READY",db.queryForObject("SELECT status FROM finance_label_imports WHERE id=?",String.class,id),
             ()->db.queryForObject("SELECT COALESCE(error_message,'') FROM finance_label_imports WHERE id=?",String.class,id));
         assertNull(db.queryForObject("SELECT error_message FROM finance_label_state WHERE organization_id='org'",String.class));
+    }
+    @Test void reconciliationCountsBothDirectionsByTheirDatesAndShowsTheSameDetail()throws Exception{
+        fixture();
+        var otherGroup=service.saveGroup(owner,null,"另一组");
+        var otherShop=groupedShop(owner,"other-label-store",otherGroup);
+        add("bound-earlier-invoice",10);
+        add("needs-label",10);
+        add("already-settled",9);
+        add("not-settled",0);
+        add("brush-order",10);
+        repo.save(owner,dated(shop,"SETTLEMENT","settlement-only","no-order-source","bill",
+                LocalDate.of(2026,10,2),"50",Map.of()));
+        db.update("INSERT INTO finance_marketing_orders(organization_id,shop_id,order_id,service_fee_cny,source_count) VALUES('org',?,'brush-order',7,1)",shop);
+        // Bind before another shop receives the same order number.
+        process(text(upload(file("2","bound-earlier-invoice","missing-order","")).get("id")));
+        repo.save(owner,dated(otherShop,"ORDER","equal-number","bound-earlier-invoice","",
+                LocalDate.of(2026,10,1),"100",Map.of()));
+        repo.save(owner,dated(otherShop,"SETTLEMENT","equal-number-settlement","bound-earlier-invoice","bill",
+                LocalDate.of(2026,10,2),"50",Map.of()));
+        var sep=month(9);
+        var allSep=new Filter(sep.start(),sep.end(),"","","","day","");
+        var oct=month(10);
+        var allOct=new Filter(oct.start(),oct.end(),"","","","day","");
+        var status=labels.status(owner);
+        long revision=number(map(status.get("state")).get("applied_revision"));
+        var reconciliation=new FinanceLabelReconciliation(repo,null);
+        try{
+            var september=repo.readSnapshot(()->reconciliation.calculate(owner,sep,revision));
+            assertEquals(2,number(september.get("invoiceRows")));
+            assertEquals(1,number(september.get("emptyReferences")));
+            assertEquals(1,number(september.get("orderRows")));
+            var invoice=labels.workspace(owner,allSep,Map.of("detailsOnly","true","gapOnly","true"));
+            assertEquals(2,number(invoice.get("total")));
+            assertEquals(Set.of("","missing-order"),rows(invoice.get("rows")).stream().map(r->text(r.get("order_id"))).collect(java.util.stream.Collectors.toSet()));
+            assertEquals(0,number(labels.workspace(owner,allOct,Map.of("detailsOnly","true","gapOnly","true")).get("total")));
+            var october=repo.readSnapshot(()->reconciliation.calculate(owner,allOct,revision));
+            assertEquals(0,number(october.get("invoiceRows")));
+            assertEquals(2,number(october.get("orderRows")));
+            assertEquals(2,number(map(october.get("orderPlatforms")).get("SHOPEE")));
+            var missing=rows(reconciliation.orderPage(owner,oct,"",1).get("rows"));
+            assertEquals(List.of("needs-label"),missing.stream().map(r->text(r.get("order_id"))).toList());
+            assertEquals("2026-10-02",text(missing.getFirst().get("first_settlement_date")));
+            assertEquals(1,rows(reconciliation.orderPage(owner,allOct,"bound-earlier-invoice",1).get("rows")).size());
+            assertTrue(rows(reconciliation.orderPage(other,allOct,"",1).get("rows")).isEmpty());
+            var first=reconciliation.summary(owner,oct,map(status.get("state")),false);
+            assertEquals("UPDATING",first.get("status"));
+            assertFalse(first.containsKey("orderRows"));
+            var published=awaitReconciliation(reconciliation,oct);
+            assertEquals(1,number(published.get("orderRows")));
+            FinanceLabelCosts.dirty(repo,owner.organizationId());
+            var processing=reconciliation.summary(owner,oct,map(labels.status(owner).get("state")),true);
+            assertEquals("UPDATING",processing.get("status"));
+            assertEquals(published.get("confirmedAt"),processing.get("confirmedAt"));
+            assertEquals(1,number(processing.get("orderRows")));
+            process(text(upload(file("3","needs-label")).get("id")));
+            assertEquals(0,number(awaitReconciliation(reconciliation,oct).get("orderRows")));
+        }finally{reconciliation.stop();labels.stop();}
+    }
+    private Map<String,Object> awaitReconciliation(FinanceLabelReconciliation reconciliation,Filter filter)throws Exception{
+        long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(8);
+        var state=map(labels.status(owner).get("state"));
+        do{
+            var result=reconciliation.summary(owner,filter,state,false);
+            if("READY".equals(result.get("status")))return result;
+            Thread.sleep(20);
+        }while(System.nanoTime()<deadline);
+        fail("Label reconciliation summary did not publish");
+        return Map.of();
+    }
+    @Test void checkedRowsKeepAccurateTotalsAcrossBatchesAndPublication()throws Exception{
+        fixture();labels.stop();add("match-this",9);
+        var publishing=new java.util.concurrent.atomic.AtomicBoolean();
+        labels=new FinanceLabelCosts(repo,service,directory.toString()){
+            @Override void parse(Map<String,Object> job,String token)throws Exception{
+                super.parse(job,token);
+                db.update("UPDATE finance_label_invoice_rows SET match_checked=TRUE WHERE import_id=? AND order_id='old-unmatched'",job.get("id"));
+            }
+            @Override int timedUpdate(String sql,Object...args){
+                var snapshot=status(owner);
+                assertEquals("PUBLISHING",map(snapshot.get("activity")).get("stage"));
+                var file=rows(snapshot.get("files")).getFirst();
+                assertEquals("PREPARED",file.get("status"));
+                assertEquals(503,number(file.get("row_count")));
+                assertEquals(1,number(file.get("matched_count")));
+                assertEquals(502,number(file.get("unmatched_count")));
+                assertTrue(Boolean.TRUE.equals(snapshot.get("processing")));
+                var checked=workspace(owner,new Filter(month(9).start(),month(9).end(),"","","","day",""),
+                        Map.of("fileId",text(file.get("id")),"checkedOnly","true","detailsOnly","true"));
+                assertEquals(503,number(checked.get("total")));
+                publishing.set(true);
+                return super.timedUpdate(sql,args);
+            }
+        };
+        String[] references=new String[503];references[0]="old-unmatched";references[1]="match-this";
+        for(int i=2;i<references.length;i++)references[i]="missing-"+i;
+        try{
+            process(text(upload(file("1",references)).get("id")));
+            assertTrue(publishing.get());
+            assertEquals(Map.of(),labels.status(owner).get("activity"));
+        }finally{labels.stop();}
     }
     @Test void retiredGenerationBacklogMustDrainBeforeAnotherBuild()throws Exception{
         fixture();add("order",9);process(text(upload(file("2","order")).get("id")));

@@ -265,6 +265,11 @@ public class FinanceReadCache {
     private static String revisionKey(Scope scope){return prefix(scope)+"revision";}
     private static String dataRevisionKey(Scope scope){return prefix(scope)+"data-revision";}
     private String dataRevision(Scope scope){return Objects.toString(redis.opsForValue().get(dataRevisionKey(scope)),"0");}
+    String labelReconciliationRevision(Scope scope){
+        if(dirtyScopes.containsKey(scope))return null;
+        var revisions=redis.opsForValue().multiGet(List.of(revisionKey(scope),dataRevisionKey(scope)));
+        return revisions==null?null:Objects.toString(revisions.get(0),"0")+":"+Objects.toString(revisions.get(1),"0");
+    }
     private static String selection(FinanceSnapshotCache.Key key){
         return digest(FinanceCalendar.VERSION+"|"+key.filter()+"|"+key.cny()+"|"+key.snapshot()+"|"+key.live());
     }

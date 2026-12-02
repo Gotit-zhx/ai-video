@@ -151,6 +151,7 @@
 @media(max-width:650px){.fc-hero{flex-direction:column;padding:18px}.fc-hero h2{font-size:20px}.fc-shop-select{width:100%}.fc-tabs{gap:0;overflow:auto}.finance-workspace .fc-tabs button{padding:10px;gap:5px;flex-shrink:0}.fc-file{flex-wrap:wrap}.fc-file>.fc-file-copy{flex-basis:70%}.fc-file>.fi-actions{width:100%}.fc-form{grid-template-columns:1fr}.fc-table-tools input{min-width:100%;box-sizing:border-box}.fc-metric{padding:14px}.fc-metric strong{font-size:22px}.fc-preview-note{align-items:flex-start}}
 .fc-order-status{margin:16px 0}.fc-cost-state{display:grid;gap:5px;max-width:220px;white-space:normal}.fc-cost-state small{color:var(--muted,#667085);font-size:12px;line-height:1.5}
 .fc-mapping-image{display:block;width:88px;height:88px;object-fit:contain;border-radius:8px;margin:12px 0}
+.fl-content{min-width:0}
 .fl-content .fi-table td small{display:block;margin-top:4px;max-width:270px;white-space:normal;line-height:1.5}
 .fl-content .fi-table td{vertical-align:top}
 .fl-content .fc-tag{white-space:normal}
@@ -161,3 +162,17 @@
 .fl-status-filters{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}
 .fl-status-filters button[aria-pressed="true"]{background:#e9efff;color:#244dad;border-color:#b9c9f5;font-weight:600}
 .fl-read-progress[hidden]{display:none}
+
+.fl-reconciliation{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;margin:16px 0}
+.fl-gap-cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.fl-gap-card{background:var(--fi-soft,#f2f5ff);min-width:0;display:grid;gap:6px;justify-items:start}
+.fl-gap-card h4,.fl-gap-detail h4{margin:0}
+.fl-gap-card:last-child strong{color:var(--fi-ink,#1c2b43);font-size:23px}
+.fl-gap-card button{margin-top:4px}
+.fl-gap-status{margin:0}
+.fl-reconciliation .fl-processing{margin:0}
+.fl-task-heading{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}
+.fl-gap-detail{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0;padding:12px;border:1px solid var(--fi-border,#e1e7f0);border-radius:8px}
+.fl-gap-search input{min-width:0;max-width:100%}
+.fl-gap-detail progress{display:block;max-width:140px;width:100%;margin:6px 0}
+@media(max-width:560px){.fl-gap-cards{grid-template-columns:1fr}}
