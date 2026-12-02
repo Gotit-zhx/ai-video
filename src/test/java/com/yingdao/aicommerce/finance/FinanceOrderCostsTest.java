@@ -14,6 +14,28 @@ class FinanceOrderCostsTest {
     Map<String,Object> tk(String id,String code){return new LinkedHashMap<>(Map.of("id",id,"product_id","product","sku_id","sku","seller_sku",code,"sku_name","Pants-XXXL"));}
     Map<String,Object> order(String platform,String status){return Map.of("platform",platform,"status",status,"record_date","2026-10-21");}
     void amountEquals(String expected,Object value){assertNotNull(value);assertEquals(0,new BigDecimal(expected).compareTo(decimal(value)));}
+    @Test void preparedMatchKeepsNovemberQuantityAndPriceSeparateFromOctober(){
+        var price=Map.<String,Object>of("sku","A","warehouse","菲律宾",
+                "prices",Map.of("2026-10",new BigDecimal("10"),"2026-11",new BigDecimal("12")));
+        var context=context(List.of(price),Map.of(),Map.of());
+        var lookup=FinanceOrderCosts.lookup(context);
+        var item=tk("one","A*3");item.put("quantity",2);
+        var raw=Map.<String,Object>of("line_items",List.of(item));
+        var order=new LinkedHashMap<>(order("TIKTOK_SHOP","COMPLETED"));
+        amountEquals("60",FinanceOrderCosts.calculate(order,raw,context,lookup).get("amountCny"));
+        order.put("record_date","2026-11-30");item.put("quantity",5);
+        var november=FinanceOrderCosts.calculate(order,raw,context,lookup);
+        amountEquals("180",november.get("amountCny"));
+        assertEquals("2026-11",rows(november.get("lines")).getFirst().get("priceMonth"));
+        assertEquals(1,lookup.matches().size());
+
+        item.put("seller_sku","MISSING");
+        assertNull(FinanceOrderCosts.calculate(order,raw,context,lookup).get("amountCny"));
+        assertNull(FinanceOrderCosts.calculate(order,raw,context,lookup).get("amountCny"));
+        var updated=context(List.of(price,cost("MISSING","菲律宾","2026-11","4")),Map.of(),Map.of());
+        amountEquals("20",FinanceOrderCosts.calculate(order,raw,updated,FinanceOrderCosts.lookup(updated)).get("amountCny"));
+    }
+
     @Test void sellerSkuWinsAndPlatformSkuIsTheSecondAutomaticChoice(){
         String spu="9007199254740993123",variant="9007199254740993124";
         var costs=List.of(cost("PACK","菲律宾","2026-10","7"),cost(variant,"菲律宾","2026-10","11"),cost(spu,"菲律宾","2026-10","99"));

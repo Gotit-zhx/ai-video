@@ -91,6 +91,12 @@ public class FinanceCostController {
         int page=(int)Math.min(Integer.MAX_VALUE,Math.max(1,number(q.getOrDefault("page","1"))));
         return ApiResponse.ok(workspace.orderCosts(scope,filter,q.getOrDefault("kind","SETTLED_ORDER"),q.getOrDefault("recordId",""),page,q.getOrDefault("costStatus","ALL"),q.get("numbers")));
     }
+    @GetMapping("/costs/orders/match-gaps") public ApiResponse<?> orderCostMatchGaps(@RequestParam Map<String,String> q,@AuthenticationPrincipal PlatformPrincipal p){
+        var scope=service.authorize(p);
+        String shopId=q.getOrDefault("shopId","");
+        if(!shopId.isBlank())service.ownedShop(scope,shopId);
+        return ApiResponse.ok(workspace.pendingMatchGaps(scope,costFilter(q),q.getOrDefault("kind","SETTLED_ORDER"),q.getOrDefault("recordId",""),q.get("numbers")));
+    }
     @GetMapping("/costs/orders/export") public org.springframework.http.ResponseEntity<byte[]> exportOrderCosts(
             @RequestParam Map<String,String> q,@AuthenticationPrincipal PlatformPrincipal p){
         var scope=service.authorize(p);String shopId=q.getOrDefault("shopId","");if(!shopId.isBlank())service.ownedShop(scope,shopId);
