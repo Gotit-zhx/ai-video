@@ -121,6 +121,13 @@ public class CommerceDesignImageGateway implements AutoCloseable {
         return generateArtwork(prompt, attemptId, model, List.of(layout), "medium", true);
     }
 
+    public Response generateSkuFlatlay(String prompt, String attemptId, ModelConfigService.RuntimeModelConnection model,
+                                       List<Reference> layoutAndArtwork) {
+        ModelConfigService.requireCapturePrintModel(model);
+        if (layoutAndArtwork == null || layoutAndArtwork.size() != 2) throw bad("带印花的平铺规格图需要本面排版和印花原稿");
+        return generateArtwork(prompt, attemptId, model, layoutAndArtwork, "medium", true);
+    }
+
     /** Four detail cells share one archived style sheet and one fixed product reference. */
     public Response generateProductDetailGrid(String prompt,String attemptId,ModelConfigService.RuntimeModelConnection model,List<Reference> references){
         if(references==null||references.size()!=2)throw bad("四格详情图须使用商品主图和已组合的详情风格图两张参考图");

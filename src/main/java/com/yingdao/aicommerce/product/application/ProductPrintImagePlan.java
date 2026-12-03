@@ -28,6 +28,8 @@ record ProductPrintImagePlan(String name, List<Slot> slots) {
     static final String PAIRED_COLOR = "PRINT_FLATLAY_PAIR";
     static final String FLATLAY_FACE = "PRINT_FLATLAY_FACE";
 
+    static final String FLATLAY_ART = "PRINT_FLATLAY_ART";
+
     static boolean colorPair(Object size) {
         return PAIRED_COLOR.equals(size) || LEGACY_PAIRED_COLOR.equals(size);
     }
@@ -48,8 +50,15 @@ record ProductPrintImagePlan(String name, List<Slot> slots) {
 
     private record Offer(ProductCaptureSku sku, Map<String, Object> attributes, String color, String size) {}
 
+    record Artwork(String frontKey, String backKey) {}
+
     record Slot(String label, List<Variant> variants, String prompt, String size, String referenceKey,
-                @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String sourceKey) {
+                @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String sourceKey,
+                @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) Artwork artwork) {
+        Slot(String label, List<Variant> variants, String prompt, String size, String referenceKey, String sourceKey) {
+            this(label, variants, prompt, size, referenceKey, sourceKey, null);
+        }
+
         Slot(String label, List<Variant> variants, String prompt, String size, String referenceKey) {
             this(label, variants, prompt, size, referenceKey, null);
         }
@@ -61,6 +70,7 @@ record ProductPrintImagePlan(String name, List<Slot> slots) {
         String fingerprint(ObjectMapper json) {
             var inputs = new ArrayList<>(List.of(prompt, size, Objects.toString(referenceKey, "")));
             if (sourceKey != null) inputs.add(sourceKey);
+            if (artwork != null) inputs.add(json.writeValueAsString(artwork));
             return CommerceImageArchive.sha(json.writeValueAsBytes(inputs));
         }
 
@@ -187,6 +197,29 @@ record ProductPrintImagePlan(String name, List<Slot> slots) {
         return new ProductPrintImagePlan(name, List.copyOf(slots));
     }
 
+    /** New submissions freeze the full-resolution artwork. Replaying a snapshot never re-resolves it. */
+    ProductPrintImagePlan withArtwork(List<ProductPrintProductionService.PrintSideLayout> sides,
+                                     java.util.function.Function<String, String> resolve) {
+        var masters = new LinkedHashMap<List<String>, Artwork>();
+        var keys = new LinkedHashMap<String, String>();
+        for (var side : sides) {
+            if (side.backResultId() == null) continue;
+            var front = side.frontResultId() == null ? null : keys.computeIfAbsent(side.frontResultId(), resolve);
+            var back = keys.computeIfAbsent(side.backResultId(), resolve);
+            if (back == null || (side.frontResultId() != null && front == null)) throw bad("所选印花原稿尚未归档");
+            var artwork = new Artwork(front, back);
+            var previous = masters.putIfAbsent(List.of(side.frontStorageKey(), side.backStorageKey()), artwork);
+            if (previous != null && !previous.equals(artwork)) throw bad("相同排版关联了不同原稿，请重新确认版型");
+        }
+        if (masters.isEmpty()) return this;
+        return new ProductPrintImagePlan(name, slots.stream().map(slot -> {
+            if (!PAIRED_COLOR.equals(slot.size())) return slot;
+            var artwork = masters.get(List.of(slot.sourceKey(), slot.referenceKey()));
+            if (artwork == null) throw bad("双面排版缺少对应的印花原稿");
+            return new Slot(slot.label(), slot.variants(), slot.prompt(), slot.size(), slot.referenceKey(), slot.sourceKey(), artwork);
+        }).toList());
+    }
+
     /** Face jobs have durable IDs but the marketplace and the UI see one color image. */
     record ColorPair(int output, int front, int back) {}
     record Work(List<Slot> slots, List<ColorPair> pairs) {}
@@ -198,19 +231,25 @@ record ProductPrintImagePlan(String name, List<Slot> slots) {
             var output = slots.get(i);
             if (!colorPair(output.size())) continue;
             pairs.add(new ColorPair(i, all.size(), all.size() + 1));
-            all.add(colorFace(output, "正面", output.sourceKey()));
-            all.add(colorFace(output, "背面", output.referenceKey()));
+            all.add(colorFace(output, "正面", output.sourceKey(), output.artwork() == null ? null : output.artwork().frontKey()));
+            all.add(colorFace(output, "背面", output.referenceKey(), output.artwork() == null ? null : output.artwork().backKey()));
         }
         return new Work(all, pairs);
     }
 
-    private static Slot colorFace(Slot color, String side, String source) {
+    private static Slot colorFace(Slot color, String side, String source, String master) {
         if (PAIRED_COLOR.equals(color.size())) {
             String prompt = "输出单件服装的" + side + "平铺商品抠图。只以参考图识别本款的剪裁、领型、袖型、衣长和已确认的本面印花。"
                     + "把衣服从模特、人体、人台、衣架、黑色底板和拍摄场景中完全分离，以垂直俯拍视角、自然平整状态单独展示整件衣服；"
                     + "衣领朝上，左右袖及下摆完整可见。将面料调整为指定颜色，保持衣服真实宽高比例和本面印花的文字、颜色、大小和位置，素色处保持素色。"
                     + "不出现任何人体部位、配件、底板、地面、影棚、标签、标注、投影或另一件衣服。透明 PNG，四周留出透明空间。"
                     + "\n以下为目标面料颜色数据：" + color.prompt();
+            if (master != null) {
+                prompt += "\n第一张是确认排版，以衣领、下摆和衣片两侧为基准，保持图案位置、占该面衣宽的比例和上下间距。"
+                        + "第二张是本面高清透明印花原稿，按原图缩放贴合面料，保留每一个字符的字形、开口、轮廓、描边、数字与标记的相对间距。"
+                        + "逐笔照原稿复制，不猜读或重排文字，不镜像、不添加花纹。只输出第一张所示的这一面衣服。";
+                return new Slot(color.label() + " · " + side, List.of(), prompt, FLATLAY_ART, master, source);
+            }
             return new Slot(color.label() + " · " + side, List.of(), prompt, FLATLAY_FACE, null, source);
         }
         // Keep the original child job identities available to snapshots already in progress.
