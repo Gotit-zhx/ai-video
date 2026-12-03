@@ -259,7 +259,7 @@ test('existing multiple sites stay stored and can be viewed individually, includ
   assert.equal(readOnly.writes.length, 0);
 });
 
-test('the color list never renders the last color’s size fields below its row', async t => {
+test('a color arrow opens its own inline chart and never opens the master dialog', async t => {
   const template = storedTemplate();
   const names = ['S', 'M', 'L', 'XL', '2XL', '3XL'];
   template.variants[0].colors.push({
@@ -268,43 +268,49 @@ test('the color list never renders the last color’s size fields below its row'
   });
   const h = await workspace(t, {template});
   const list = h.get('#ct-colors');
-  assert.equal(list.querySelector('.ct-size-row, input[type=number]'), null,
-    'Previously saved white size fields belong only in the explicitly opened dialog');
-  assert.equal(list.querySelectorAll('button[aria-haspopup=dialog]').length, 2);
-  assert.equal(h.document.querySelector('dialog[open]'), null);
+  assert.equal(list.querySelector('.ct-size-row, input[type=number]'), null);
   const arrow = sizeButton(h,'white');
   assert.equal(arrow.textContent.trim(),'');
-  assert.equal(arrow.querySelector('svg path').getAttribute('d'),'m6 9 6 6 6-6');
+  assert.ok(arrow.querySelector('svg path'));
   assert.equal(arrow.title,'白色 · 配置尺码');
   assert.equal(arrow.getAttribute('aria-label'),arrow.title);
   const white = openSizes(h,'white');
-  assert.equal(white.closest('#ct-colors'),null);
+  assert.equal(white.closest('.ct-color-item'), arrow.closest('.ct-color-item'));
+  assert.equal(sizeButton(h,'black').getAttribute('aria-expanded'),'false');
   assert.deepEqual([...white.querySelectorAll('.ct-size-row input[placeholder="如 M"]')].map(input=>input.value),names);
-  assert.equal(list.querySelector('.ct-size-copy, .ct-size-row'),null);
-  white.dispatchEvent(new h.document.defaultView.Event('cancel', {cancelable:true}));
-  assert.equal(white.open,false);
-  assert.equal(h.document.activeElement,sizeButton(h,'white'));
-  assert.equal(h.document.querySelector('.ct-size-row'),null);
+  assert.equal(white.querySelector('.ct-size-copy'),null);
+  arrow.click();
+  assert.ok(white.hidden);
+  assert.equal(arrow.getAttribute('aria-expanded'),'false');
+  assert.equal(list.querySelector('.ct-size-row'),null);
+  assert.equal(h.writes.length,0);
 });
 
 function sizeButton(h, id) {
-  return h.get('#ct-colors button[aria-haspopup=dialog][data-color-id="' + id + '"]');
+  return h.get('.ct-size-open[data-color-id="' + id + '"]');
 }
 
 function closeSizes(h) {
-  const chart = h.get('#ct-size-dialog');
-  if (chart.open) h.get('#ct-size-close').click();
-  assert.equal(chart.open, false);
+  const dialog = h.get('#ct-size-dialog');
+  if (dialog.open) h.get('#ct-size-close').click();
+  assert.equal(dialog.open, false);
 }
 
 function openSizes(h, id) {
   closeSizes(h);
   const target = sizeButton(h, id);
   assert.ok(target, 'Size button for ' + id);
-  target.click();
-  const chart = h.get('#ct-size-dialog');
-  assert.equal(chart.open, true);
-  return chart;
+  if (target.getAttribute('aria-expanded') === 'false') target.click();
+  const panel = h.document.getElementById(target.getAttribute('aria-controls'));
+  assert.equal(target.getAttribute('aria-expanded'),'true');
+  assert.equal(panel.hidden,false);
+  assert.equal(h.get('#ct-size-dialog').open,false);
+  return panel;
+}
+
+async function saveInline(h) {
+  h.get('#ct-save').click();
+  await new Promise(setImmediate);
 }
 
 function reviewElement(h) {
@@ -343,8 +349,9 @@ test('size edits and empty target additions stay private until the operator conf
     {id:'red', name:'红色', hex:'#BB0000', colorCode:'RD', sizes:[]},
     {id:'gray', name:'灰色', hex:'#777777', colorCode:'GY', sizes:[]}
   );
+  template.masterSizes = structuredClone(template.variants[0].colors[0].sizes);
   const store = {template}, h = await workspace(t, store);
-  const dialog = openSizes(h,'black');
+  const dialog = openMasterSizes(h);
   const save = dialog.querySelector('#ct-size-save');
   assert.ok(save, 'save in the dialog header');
   assert.equal(save.closest('header').parentElement, dialog);
@@ -367,7 +374,7 @@ test('size edits and empty target additions stay private until the operator conf
   await confirmSizes(h);
   assert.equal(dialog.open,false);
   assert.equal(h.writes.length,1);
-  assert.deepEqual(store.template.variants[0].colors.map(c=>c.sizes.map(s=>s.chestCm)),[[70],[70],[]]);
+  assert.deepEqual(store.template.variants[0].colors.map(c=>c.sizes.map(s=>s.chestCm)),[[66],[70],[]]);
   assert.notEqual(store.template.variants[0].colors[0].sizes[0].id,store.template.variants[0].colors[1].sizes[0].id);
 });
 
@@ -395,26 +402,28 @@ test('A10 copies ready sizes to only the checked destination colors on explicit 
     {id:'gray', name:'灰色', hex:'#888888', colorCode:'GY', sizes:[{id:'gray-L', name:'L', chestCm:110}]}
   ];
   template.variants.push({...storedTemplate().variants[0], id:'crew', name:'圆领', styleCode:'B02', listingProfiles:[]});
+  template.masterSizes = structuredClone(filled);
   const store = {template}, h = await workspace(t, store);
   const summary = chart => chart.querySelector('.ct-size-summary').textContent;
   const apricot = openSizes(h, 'apr');
   assert.match(summary(apricot), /尺码（0）.*6 行待填写/);
-  assert.equal(apricot.querySelector('.ct-size-copy').hidden, true);
+  assert.equal(apricot.querySelector('.ct-size-copy'),null);
   assert.equal(apricot.querySelector('.ct-size-row input').value, '');
   assert.equal(openSizes(h, 'red').querySelector('.ct-size-row input').value, 'XS');
   const white = openSizes(h, 'white');
   assert.match(summary(white), /尺码（6）.*S、M、L、XL、2XL、3XL.*1 行待填写/);
   assert.ok(!white.querySelector('[aria-label="尺码来源"]'));
-  chooseCopyTargets(white, 'apr', 'red');
-  const choices = [...white.querySelectorAll('.ct-size-copy input[type="checkbox"]')];
-  assert.deepEqual(choices.map(option => option.value), ['all', 'apr', 'black', 'red', 'gray']);
+  const master = openMasterSizes(h);
+  chooseCopyTargets(master, 'apr', 'red');
+  const choices = [...master.querySelectorAll('.ct-size-copy input[type="checkbox"]')];
+  assert.deepEqual(choices.map(option => option.value), ['all', 'apr', 'white', 'black', 'red', 'gray']);
   assert.equal(h.writes.length, 0);
   // Dismissing a selection alone must leave both destinations intact.
   assert.equal(openSizes(h, 'apr').querySelector('.ct-size-row input').value, '');
   assert.equal(openSizes(h, 'red').querySelector('.ct-size-row input').value, 'XS');
-  chooseCopyTargets(openSizes(h, 'white'), 'apr', 'red');
+  chooseCopyTargets(openMasterSizes(h), 'apr', 'red');
   await saveSizes(h);
-  assert.equal(white.open,false);
+  assert.equal(master.open,false);
   assert.equal(h.writes.length,1);
   assert.equal(openSizes(h,'apr').querySelectorAll('.ct-size-row').length, 6);
   assert.equal(openSizes(h,'white').querySelectorAll('.ct-size-row').length, 7);
@@ -426,7 +435,7 @@ test('A10 copies ready sizes to only the checked destination colors on explicit 
     picker.dispatchEvent(new h.document.defaultView.Event('change'));
     assert.equal(h.get('#ct-size-dialog').open, false);
   }
-  chooseCopyTargets(openSizes(h, 'apr'), 'black');
+  chooseCopyTargets(openMasterSizes(h), 'black');
   await saveSizes(h);
   assert.equal(h.writes.length,2);
   const [a,w,b,red,gray] = h.writes.at(-1).variants[0].colors;
@@ -467,8 +476,9 @@ test('bulk review distinguishes every actual size difference and fills only conf
   Object.assign(second,{id:'hood',name:'Hood',styleCode:'B02',listingProfiles:[]});
   template.variants.push(second);
   const before = structuredClone(variant.colors);
+  template.masterSizes = structuredClone(template.variants[0].colors[0].sizes);
   const h = await workspace(t,{template});
-  const chart = openSizes(h,'black');
+  const chart = openMasterSizes(h);
   chooseCopyTargets(chart,...variant.colors.slice(1,-1).map(color=>color.id));
   await previewSizes(h);
   assert.equal(h.writes.length,0);
@@ -501,19 +511,20 @@ test('a saved deletion and measurement override appear in the next bulk review a
   const template = storedTemplate(), colors = template.variants[0].colors;
   const source = [{id:'s',name:'S',sizeCode:'S',chestCm:66},{id:'m',name:'M',sizeCode:'M',chestCm:68}];
   colors[0].sizes = source;
+  template.masterSizes = structuredClone(source);
   for (const [id,name] of [['red','红色'],['gray','灰色'],['blue','蓝色']]) {
     colors.push({id,name,hex:'#AAAAAA',colorCode:id.toUpperCase(),sizes:source.map(row=>({...row,id:id+row.id}))});
   }
   const store = {template}, h = await workspace(t,store);
   const red = openSizes(h,'red');
   red.querySelectorAll('.ct-size-row')[1].querySelector('button').click();
-  await saveSizes(h);
+  await saveInline(h);
   const gray = openSizes(h,'gray');
   h.input(gray.querySelector('input[type=number]'),'70');
-  await saveSizes(h);
+  await saveInline(h);
   assert.equal(h.writes.length,2);
   const before = structuredClone(store.template);
-  const fresh = await workspace(t,store), black = openSizes(fresh,'black');
+  const fresh = await workspace(t,store), black = openMasterSizes(fresh);
   chooseCopyTargets(black,'all');
   await previewSizes(fresh);
   assert.equal(fresh.writes.length,0);
@@ -536,8 +547,9 @@ test('matching sizes with distinct internal IDs and equivalent measurements need
   const target = [{id:'red-s',name:'Small',sizeCode:'S',chestCm:'66.00',shoulderCm:''}];
   colors[0].sizes = source;
   colors.push({id:'red',name:'红色',hex:'#BB0000',colorCode:'RD',sizes:target});
+  template.masterSizes = structuredClone(template.variants[0].colors[0].sizes);
   const store = {template}, h = await workspace(t,store);
-  chooseCopyTargets(openSizes(h,'black'),'red');
+  chooseCopyTargets(openMasterSizes(h),'red');
   await saveSizes(h);
   assert.equal(h.writes.length,0,'A matched chart is already applied and keeps its row IDs');
   assert.equal(h.get('#ct-size-dialog').open,false);
@@ -548,10 +560,11 @@ test('closing or escaping discards edited sizes and targets, including across an
   const template = storedTemplate(), colors = template.variants[0].colors;
   colors[0].sizes = [{id:'s',name:'S',sizeCode:'S',chestCm:66}];
   colors.push({id:'gray',name:'Gray',hex:'#777777',colorCode:'GY',sizes:[]});
+  template.masterSizes = structuredClone(template.variants[0].colors[0].sizes);
   const store = {template}, h = await workspace(t,store);
   const win = h.document.defaultView;
   h.input(h.title(h.shopee),'An unrelated title edit');
-  const dialog = openSizes(h,'black');
+  const dialog = openMasterSizes(h);
   h.input(dialog.querySelector('input[type=number]'),'70');
   chooseCopyTargets(dialog,'gray');
   await new Promise(resolve=>setTimeout(resolve,750));
@@ -562,7 +575,7 @@ test('closing or escaping discards edited sizes and targets, including across an
   for (const id of ['black','gray']) {
     assert.equal(openSizes(h,id).querySelector('input[type=number]').value,id==='black'?'66':'');
   }
-  openSizes(h,'black');
+  openMasterSizes(h);
   h.input(dialog.querySelector('input[type=number]'),'72');
   chooseCopyTargets(dialog,'gray');
   dialog.dispatchEvent(new win.Event('cancel',{cancelable:true}));
@@ -581,8 +594,9 @@ test('one pending size save resists duplicate clicks and a failed request can be
   colors.push({id:'white',name:'White',hex:'#FFFFFF',colorCode:'WH',sizes:[]});
   let failRequest;
   const store = {template,beforeWrite:()=>new Promise((resolve,reject)=>{failRequest=reject;})};
+  template.masterSizes = structuredClone(template.variants[0].colors[0].sizes);
   const h = await workspace(t,store);
-  const dialog = openSizes(h,'black'), save = h.get('#ct-size-save');
+  const dialog = openMasterSizes(h), save = h.get('#ct-size-save');
   h.input(dialog.querySelector('input[type=number]'),'108');
   chooseCopyTargets(dialog,'white');
   await previewSizes(h);
@@ -605,7 +619,7 @@ test('one pending size save resists duplicate clicks and a failed request can be
   await saveSizes(h);
   assert.equal(dialog.open,false);
   assert.equal(h.writes.length,2);
-  assert.deepEqual(store.template.variants[0].colors.map(c=>c.sizes.map(s=>s.chestCm)),[[110],[110]]);
+  assert.deepEqual(store.template.variants[0].colors.map(c=>c.sizes.map(s=>s.chestCm)),[[100],[110]]);
 });
 
 test('abandoning a failed size save leaves subsequent template edits free of those sizes', async t => {
@@ -613,7 +627,8 @@ test('abandoning a failed size save leaves subsequent template edits free of tho
   colors[0].sizes = [{id:'m',name:'M',chestCm:100}];
   colors.push({id:'red',name:'红色',hex:'#BB0000',colorCode:'RD',sizes:[]});
   const store = {template, beforeWrite:()=>{throw new Error('暂时无法保存');}};
-  const h = await workspace(t,store), dialog = openSizes(h,'black');
+  template.masterSizes = structuredClone(template.variants[0].colors[0].sizes);
+  const h = await workspace(t,store), dialog = openMasterSizes(h);
   h.input(dialog.querySelector('input[type=number]'),'108');
   chooseCopyTargets(dialog,'red');
   await saveSizes(h);
@@ -644,8 +659,9 @@ test('retrying after a committed save loses its response reuses the exact copied
     assert.deepEqual(payload,saved,'An identical retry must keep its copied row IDs');
     return {success:true,data:structuredClone(store.template)};
   }};
+  template.masterSizes = structuredClone(template.variants[0].colors[0].sizes);
   const h = await workspace(t,store);
-  const dialog = openSizes(h,'black');
+  const dialog = openMasterSizes(h);
   chooseCopyTargets(dialog,'red');
   await saveSizes(h);
   assert.equal(dialog.open,true);
@@ -664,12 +680,13 @@ test('a size save follows an in-flight template save with its acknowledged versi
   template.variants[0].colors[0].sizes = [{id:'s',name:'S',sizeCode:'S',chestCm:66}];
   let releaseFirst;
   const store = {template, beforeWrite:()=>new Promise(resolve=>{releaseFirst=resolve;})};
+  template.masterSizes = structuredClone(template.variants[0].colors[0].sizes);
   const h = await workspace(t,store);
   h.input(h.title(h.shopee),'Updated title');
   h.get('#ct-save').click();
   await new Promise(setImmediate);
   assert.equal(h.writes.length,1);
-  const dialog = openSizes(h,'black');
+  const dialog = openMasterSizes(h);
   h.input(dialog.querySelector('input[type=number]'),'72');
   h.get('#ct-size-save').click();
   await new Promise(setImmediate);
@@ -681,10 +698,11 @@ test('a size save follows an in-flight template save with its acknowledged versi
   assert.equal(h.writes.length,2);
   assert.deepEqual(h.writes.map(body=>body.version), [1,2]);
   assert.equal(h.writes[1].variants[0].listingProfiles[0].title,'Updated title');
-  assert.equal(h.writes[1].variants[0].colors[0].sizes[0].chestCm,72);
+  assert.equal(h.writes[1].masterSizes[0].chestCm,72);
+  assert.equal(h.writes[1].variants[0].colors[0].sizes[0].chestCm,66);
 });
 
-test('only the selected color opens in the size dialog and blank rows do not create sizes', async t => {
+test('each selected color expands inline and blank rows do not create sizes', async t => {
   const template = storedTemplate();
   const first = template.variants[0];
   const medium = {id:'m', name:'Medium', sizeCode:'M', chestCm:102};
@@ -713,11 +731,11 @@ test('only the selected color opens in the size dialog and blank rows do not cre
     assert.ok(trigger.getAttribute('aria-label').includes(name));
     assert.equal(trigger.closest('.ct-color-item').querySelector('input[placeholder="颜色名称"]').value, name);
     const chart = openSizes(h, id);
-    assert.ok(h.get('#ct-size-title').textContent.includes(name));
+    assert.equal(chart.closest('.ct-color-item'),trigger.closest('.ct-color-item'));
     if (id === 'gray') emptyRow(chart);
     else assert.equal(chart.querySelector('.ct-size-row input').value, 'Medium');
-    closeSizes(h);
-    assert.equal(h.document.activeElement, trigger);
+    trigger.click();
+    assert.equal(chart.hidden, true);
     assert.equal(h.get('.ct-size-row'), null);
   }
   openSizes(h, 'black');
@@ -730,7 +748,7 @@ test('only the selected color opens in the size dialog and blank rows do not cre
   assert.equal(h.writes.length, 0);
 
   h.get('#ct-add-color').click();
-  const added = [...h.document.querySelectorAll('#ct-colors button[aria-haspopup=dialog]')].at(-1);
+  const added = [...h.document.querySelectorAll('#ct-colors .ct-size-open')].at(-1);
   emptyRow(openSizes(h, added.dataset.colorId));
   const gray = openSizes(h, 'gray');
   const firstMeasurement = emptyRow(gray).querySelector('input[type="number"]');
@@ -740,8 +758,7 @@ test('only the selected color opens in the size dialog and blank rows do not cre
   h.input(h.document.activeElement, '95');
   h.input(gray.querySelector('.ct-size-row input[placeholder="如 M"]'), 'S');
   assert.equal(gray.querySelectorAll('.ct-size-row').length, 1);
-  await saveSizes(h);
-  assert.equal(gray.open,false);
+  await saveInline(h);
   const [blackSaved, graySaved, newSaved] = h.writes.at(-1).variants[0].colors;
   assert.deepEqual(blackSaved.sizes, [medium]);
   assert.equal(graySaved.sizes.length, 1);
@@ -752,8 +769,7 @@ test('only the selected color opens in the size dialog and blank rows do not cre
 
   openSizes(h,'gray').querySelector('.ct-size-row button').click();
   emptyRow(gray);
-  await saveSizes(h);
-  assert.equal(gray.open,false);
+  await saveInline(h);
   assert.deepEqual(h.writes.at(-1).variants[0].colors.map(c => c.sizes), [[medium], [], []]);
   const reopened = await workspace(t, store);
   assert.equal(reopened.get('.ct-size-row'),null);
@@ -763,7 +779,7 @@ test('only the selected color opens in the size dialog and blank rows do not cre
 test('leaving the capture page or resetting the organization releases the active size dialog', async t => {
   const h = await workspace(t, {template:storedTemplate()});
   const win = h.document.defaultView;
-  const dialog = openSizes(h,'black');
+  const dialog = openMasterSizes(h);
   win.dispatchEvent(new win.CustomEvent('heyi:commerce-section-entered', {
     detail:{route:'product-print-capture'}
   }));
@@ -772,7 +788,7 @@ test('leaving the capture page or resetting the organization releases the active
   win.dispatchEvent(new win.CustomEvent('heyi:commerce-section-entered', {
     detail:{route:'product-capture-templates'}
   }));
-  openSizes(h,'black');
+  openMasterSizes(h);
   // The login shell closes open dialogs directly before resetting the workspace.
   dialog.close();
   win.dispatchEvent(new win.Event('heyi:company-reset'));
@@ -790,6 +806,7 @@ test('duplicate sizes, invalid codes and measurement-only drafts do not become c
     {id:'noName', name:'', chestCm:107}
   ];
   variant.colors[0].sizes = [...draftRows, {id:'implicit',name:'L',sizeCode:''}];
+  template.masterSizes = structuredClone(variant.colors[0].sizes);
   variant.colors.push(
     {id:'apr', name:'杏色', hex:'#F5EBD2', colorCode:'APR', sizes:[]},
     {id:'white', name:'白色', hex:'#FFFFFF', colorCode:'WH', sizes:[{id:'unfinished',name:'',sizeCode:'L'}]}
@@ -798,14 +815,14 @@ test('duplicate sizes, invalid codes and measurement-only drafts do not become c
   const summary = id => openSizes(h,id).querySelector('.ct-size-summary').textContent;
   assert.match(summary('black'), /尺码（1）.*L.*7 行待填写/);
   assert.match(summary('white'), /尺码（0）.*1 行待填写/);
-  chooseCopyTargets(openSizes(h,'black'), 'all');
+  chooseCopyTargets(openMasterSizes(h), 'all');
   await saveSizes(h);
   assert.equal(h.get('#ct-size-dialog').open,true);
   assert.equal(h.writes.length,0);
   assert.match(h.get('#ct-size-dialog [role=status]:not([hidden])').textContent, /同名或同编码/);
   assert.equal(openSizes(h,'apr').querySelector('.ct-size-row input').value, '');
   assert.equal(openSizes(h,'white').querySelector('input[maxlength="16"]').value, 'L');
-  chooseCopyTargets(openSizes(h,'black'), 'apr');
+  chooseCopyTargets(openMasterSizes(h), 'apr');
   await saveSizes(h);
   assert.equal(h.writes.length,1);
   assert.equal(openSizes(h,'apr').querySelectorAll('.ct-size-row').length,1);
@@ -820,8 +837,9 @@ test('only a ready size enables choosing a destination and invalid measurements 
   const template = storedTemplate(), colors = template.variants[0].colors;
   colors[0].sizes = [{id:'draft-s',name:''}];
   colors.push({id:'white',name:'白色',hex:'#FFFFFF',colorCode:'WH',sizes:[{id:'m',name:'M'}]});
+  template.masterSizes = structuredClone(template.variants[0].colors[0].sizes);
   const h = await workspace(t, {template});
-  const chart = openSizes(h,'black'), menu = chart.querySelector('.ct-size-copy');
+  const chart = openMasterSizes(h), menu = chart.querySelector('.ct-size-copy');
   assert.equal(menu.hidden,true);
   h.input(chart.querySelector('.ct-size-row input'), 'S');
   assert.equal(menu.querySelector('input:checked'),null);
@@ -844,6 +862,7 @@ test('color size edits and copies preserve independent rows and legacy shared si
   variant.colors.push({id:'red', name:'Red', hex:'#CC2211', colorCode:'RD'},
     {id:'gray', name:'Gray', hex:'#777777', colorCode:'GY', sizes:[]});
   variant.sizes = [{id:'legacy-m', name:'M', sizeCode:'M', chestCm:102, lengthCm:60, shoulderCm:40, sleeveCm:21}];
+  template.masterSizes = structuredClone(variant.sizes);
   const store = {template};
   const h = await workspace(t, store);
   const chest = root => root.querySelector('.ct-size-row input[type=number]');
@@ -851,17 +870,17 @@ test('color size edits and copies preserve independent rows and legacy shared si
   assert.equal(chest(openSizes(h, 'red')).value, '102');
   assert.equal(chest(openSizes(h, 'gray')).value, '');
 
-  const black = openSizes(h, 'black');
+  const black = openMasterSizes(h);
   h.input(chest(black), '104');
   chooseCopyTargets(black,'gray');
   await saveSizes(h);
   assert.equal(black.open,false);
   assert.equal(chest(openSizes(h, 'gray')).value, '104');
   assert.equal(chest(openSizes(h, 'red')).value, '102');
-  chooseCopyTargets(openSizes(h, 'black'),'all');
+  chooseCopyTargets(openMasterSizes(h),'all');
   await saveSizes(h);
   h.input(chest(openSizes(h, 'red')), '105');
-  await saveSizes(h);
+  await saveInline(h);
   assert.equal(chest(openSizes(h, 'black')).value, '104');
   closeSizes(h);
 
@@ -889,9 +908,9 @@ test('multiple styles independently keep base images, colors and sizes and share
   assert.equal(h.get('#ct-style-code').value,'');
   h.input(h.get('#ct-variant-name'),'Crew neck');
   h.input(h.get('#ct-style-code'),'B02');
-  const newColor = h.get('#ct-colors button[aria-haspopup=dialog]').dataset.colorId;
+  const newColor = h.get('#ct-colors .ct-size-open').dataset.colorId;
   h.input(openSizes(h,newColor).querySelector('.ct-size-row input[type=number]'),'112');
-  await saveSizes(h);
+  await saveInline(h);
   h.input(h.title(h.shopee),'Shared listing');
   h.get('#ct-save').click();
   await new Promise(setImmediate);
@@ -942,7 +961,7 @@ test('read-only users can switch styles and new styles start with independent em
   const readOnly = openSizes(reader,'black');
   assert.equal(readOnly.querySelector('.ct-size-row input').value,'Small');
   assert.ok([...readOnly.querySelectorAll('input,button')].filter(el=>el.id!=='ct-size-close')
-    .every(el=>el.disabled || el.closest('[hidden]')), 'read-only dialog cannot modify sizes');
+    .every(el=>el.disabled || el.closest('[hidden]')), 'read-only charts cannot modify sizes');
   assert.equal(reader.get('#ct-size-close').disabled,false);
   closeSizes(reader);
   assert.equal(reader.writes.length,0);
@@ -967,7 +986,7 @@ function openMasterSizes(h) {
   trigger.click();
   const dialog = h.get('#ct-size-dialog');
   assert.equal(dialog.open,true);
-  assert.equal(h.get('#ct-size-title').textContent.trim(),'尺码总配置');
+  assert.equal(h.get('#ct-size-title').textContent.trim(),'全局尺码');
   return dialog;
 }
 
@@ -977,8 +996,9 @@ function switchSizeStyle(h, value) {
   selector.dispatchEvent(new h.document.defaultView.Event('change',{bubbles:true}));
 }
 
-test('the template-wide chart starts empty even when an existing color or legacy style has sizes', async t => {
+test('a deliberately empty master starts with an editable row and may be saved as a draft', async t => {
   const template = storedTemplate(), first = template.variants[0];
+  template.masterSizes = [];
   const white = {id:'white',name:'白色',colorCode:'WH',hex:'#FFFFFF',
     sizes:[{id:'white-m',name:'Medium',sizeCode:'M',chestCm:70}]};
   first.colors.push(white);
@@ -1043,7 +1063,7 @@ test('one master chart is saved independently and applied only to selected color
   assert.notEqual(saved.variants[1].colors[1].sizes[0].id,saved.masterSizes[0].id);
   const white = openSizes(page,'white');
   page.input(chest(white),'75');
-  await saveSizes(page);
+  await saveInline(page);
   const fresh = await workspace(t,store);
   switchSizeStyle(fresh,'hood');
   assert.equal(chest(openMasterSizes(fresh)).value,'72');
@@ -1051,4 +1071,31 @@ test('one master chart is saved independently and applied only to selected color
   switchSizeStyle(fresh,'shirt');
   assert.equal(chest(openMasterSizes(fresh)).value,'72');
   assert.equal(chest(openSizes(fresh,'white')).value,'');
+});
+
+test('inline color measurements autosave and an open chart refreshes after a confirmed master update', async t => {
+  const template = storedTemplate();
+  const colorSize = {id:'black-s',name:'Small',sizeCode:'S',chestCm:66};
+  template.variants[0].colors[0].sizes = [colorSize];
+  template.masterSizes = [{...colorSize,id:'master-s',chestCm:72}];
+  const store = {template}, h = await workspace(t,store);
+  const inline = openSizes(h,'black');
+  h.input(inline.querySelector('input[type=number]'),'68');
+  await new Promise(resolve=>setTimeout(resolve,750));
+  assert.equal(h.writes.length,1);
+  assert.equal(h.writes[0].variants[0].colors[0].sizes[0].chestCm,68);
+  assert.equal(h.writes[0].masterSizes[0].chestCm,72);
+  chooseCopyTargets(openMasterSizes(h),'black');
+  await previewSizes(h);
+  assert.deepEqual(reviewColors(h,'changed'),['Black']);
+  assert.equal(inline.querySelector('input[type=number]').value,'68');
+  await confirmSizes(h);
+  assert.equal(h.writes.length,2);
+  assert.equal(h.get('#ct-size-dialog').open,false);
+  assert.equal(inline.hidden,false);
+  assert.equal(inline.querySelector('input[type=number]').value,'72');
+  inline.querySelector('.ct-size-row button').click();
+  await saveInline(h);
+  assert.deepEqual(h.writes.at(-1).variants[0].colors[0].sizes,[]);
+  assert.equal(h.writes.at(-1).masterSizes[0].chestCm,72);
 });

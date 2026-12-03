@@ -41,7 +41,7 @@ public class ProductCaptureTemplateService {
                           @JsonInclude(JsonInclude.Include.NON_EMPTY) List<Size> sizes,
                           @JsonInclude(JsonInclude.Include.NON_EMPTY) List<ProductPrintListingProfile> listingProfiles,
                           @JsonInclude(JsonInclude.Include.NON_EMPTY) Map<String, String> fixedAttributes,
-                          @JsonInclude(JsonInclude.Include.NON_EMPTY) List<Size> masterSizes) {
+                          @JsonInclude(JsonInclude.Include.NON_NULL) List<Size> masterSizes) {
         public Variant(String id, String name, String imageId, List<Color> colors, String styleCode,
                        List<Size> sizes, List<ProductPrintListingProfile> listingProfiles, Map<String, String> fixedAttributes) {
             this(id, name, imageId, colors, styleCode, sizes, listingProfiles, fixedAttributes, null);
@@ -218,7 +218,7 @@ public class ProductCaptureTemplateService {
             return previous == null ? v : preserveVariantFields(v, previous);
         }).toList();
         var master = input.masterSizes();
-        if (master == null && !stored.isEmpty()) master = stored.getFirst().masterSizes();
+        if (master == null) master = ProductTemplateMasterSizes.resolve(stored);
         return new Save(input.version(), input.name(), input.description(), merged, input.draft(), input.removedVariantIds(), fixed, master);
     }
 
@@ -292,7 +292,7 @@ public class ProductCaptureTemplateService {
         if (input.variants() == null || input.variants().isEmpty() || input.variants().size() > 30)
             throw bad("每个模板支持 1 至 30 个版型");
         var fixed = ProductPrintListingProfile.normalizeFixedAttributes(input.fixedAttributes());
-        var master = normalizeSizes(input.masterSizes(), required);
+        var master = input.masterSizes() == null ? null : normalizeSizes(input.masterSizes(), required, true);
         Set<String> variantIds = new HashSet<>(), styleCodes = new HashSet<>(), styleNames = new HashSet<>();
         List<Variant> variants = new ArrayList<>();
         for (Variant v : input.variants()) {
@@ -334,8 +334,14 @@ public class ProductCaptureTemplateService {
         return new Save(input.version(), name, description, List.copyOf(variants), input.draft(), input.removedVariantIds(), fixed, master);
     }
     static List<Size> normalizeSizes(List<Size> sizes, boolean required) {
+        return normalizeSizes(sizes, required, false);
+    }
+
+    private static List<Size> normalizeSizes(List<Size> sizes, boolean required, boolean master) {
         if (sizes == null || sizes.isEmpty()) return List.of();
-        if (sizes.size() > 30) throw bad("每组尺码最多配置 30 个");
+        // An older template can contain one shared chart and 30 color charts for each of its 30 styles.
+        if (master && sizes.size() > 30 * 31 * 30) throw bad("全局尺码数量过多");
+        if (!master && sizes.size() > 30) throw bad("每组尺码最多配置 30 个");
         var ids = new HashSet<String>();
         var names = new HashSet<String>();
         var codes = new HashSet<String>();
@@ -381,7 +387,7 @@ public class ProductCaptureTemplateService {
                 draft == null ? (String) row.get("name") : draft.name(),
                 draft == null ? (String) row.get("description") : draft.description(), result, draft != null,
                 variants.isEmpty() || variants.getFirst().fixedAttributes() == null ? Map.of() : variants.getFirst().fixedAttributes(),
-                variants.isEmpty() || variants.getFirst().masterSizes() == null ? List.of() : variants.getFirst().masterSizes());
+                ProductTemplateMasterSizes.resolve(variants));
     }
     private Image imageView(Map<String, Object> row) {
         String id = (String) row.get("id");

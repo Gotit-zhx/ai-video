@@ -92,6 +92,8 @@
 #capture-template-workspace .ct-color-heading { flex-wrap: wrap; }
 #capture-template-workspace .ct-color-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 #capture-template-workspace .ct-size-open { justify-self: start; min-width: 32px; min-height: 32px; }
+#capture-template-workspace .ct-size-open[aria-expanded=true] svg { transform: rotate(180deg); }
+#capture-template-workspace .ct-color-sizes { min-width: 0; container-type: inline-size; padding: 4px 0 12px; }
 #ct-size-dialog {
   box-sizing: border-box; width: min(840px, calc(100% - 24px)); max-height: 85dvh; padding: 0;
   overflow: auto; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 8px;
@@ -109,7 +111,7 @@
 #ct-size-review ul { display: flex; flex-wrap: wrap; gap: 6px 12px; margin: 6px 0 16px; padding: 0; list-style: none; }
 #ct-size-review li { overflow-wrap: anywhere; }
 #ct-size-feedback { padding: 10px 16px 0; }
-#ct-size-dialog .ct-size-summary { color: var(--muted); font-size: 13px; }
+#capture-template-workspace .ct-size-summary { color: var(--muted); font-size: 13px; }
 #capture-template-workspace .ct-size-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 6px 0 0; }
 #capture-template-workspace .ct-size-copy { min-width: 0; max-width: 100%; }
 #capture-template-workspace .ct-size-copy > summary { cursor: pointer; font-size: 13px; padding: 6px 0; }

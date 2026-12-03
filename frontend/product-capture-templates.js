@@ -204,10 +204,12 @@
   function drawPalette(){const v=active();$('color-count').textContent=`(${v.colors.length})`;$('palette').replaceChildren();v.colors.filter(c=>normalize(c.hex)).forEach(c=>{const swatch=el('span','palette-chip');swatch.style.backgroundColor=c.hex;swatch.title=`${c.name} ${c.hex}`;$('palette').append(swatch);});drawList();lockControls();}
   const bulkSizes = $('size-bulk');
   bulkSizes.onclick = () => {
-    if (canEdit && ready && !busy) openSizeDialog(null, -1, bulkSizes, true);
+    if (canEdit && ready && !busy) openMasterSizes();
   };
 
+  const openColorCharts = new Map();
   function drawColors(){
+    openColorCharts.clear();
     const container=$('colors');
     closeSizeDialog();
     container.replaceChildren();const v=active();
@@ -240,10 +242,24 @@
         sizesButton.setAttribute('aria-label', sizesButton.title);
       }
       labelSizeButton();
-      sizesButton.setAttribute('aria-haspopup', 'dialog');
-      sizesButton.setAttribute('aria-controls', sizeDialog.id);
-      sizesButton.onclick = () => openSizeDialog(c, i, sizesButton);
-      item.append(row, sizesButton);
+      const panel = el('div', 'color-sizes size-section');
+      panel.id = 'ct-color-sizes-' + c.id;
+      panel.hidden = true;
+      sizesButton.setAttribute('aria-controls', panel.id);
+      sizesButton.setAttribute('aria-expanded', 'false');
+      sizesButton.onclick = () => {
+        panel.hidden = !panel.hidden;
+        sizesButton.setAttribute('aria-expanded', String(!panel.hidden));
+        if (panel.hidden) {
+          openColorCharts.delete(c);
+          panel.replaceChildren();
+        } else {
+          const render = () => showColorSizes(c, panel);
+          openColorCharts.set(c, render);
+          render();
+        }
+      };
+      item.append(row, sizesButton, panel);
       container.append(item);
     });
     if(!v.colors.length)container.append(el('p','empty-list','暂无颜色'));drawPalette();
@@ -338,17 +354,42 @@
     else closeSizeDialog();
   };
 
-  function openSizeDialog(color, index, opener, bulk = false) {
+  function sizeSummary(sizes) {
+    const named = sizeChart(sizes).ready;
+    const codes = named.slice(0, 6).map(row => row.sizeCode?.trim() || row.name.trim());
+    const parts = [`尺码（${named.length}）`];
+    if (named.length) parts.push(codes.join('、') + (named.length > codes.length ? '…' : ''));
+    if (sizes.length > named.length) parts.push(`${sizes.length - named.length} 行待填写`);
+    return parts.join(' · ');
+  }
+  function showColorSizes(color, panel) {
+    const summary = el('p', 'size-summary');
+    const add = el('button', 'text-button', '添加尺码');
+    const rows = el('div', 'size-rows');
+    add.type = 'button';
+    add.hidden = !canEdit;
+    function updateSummary() { summary.textContent = sizeSummary(color.sizes); }
+    function edited() { changed(); updateSummary(); }
+    function render() {
+      updateSummary();
+      drawSizes(color.sizes, rows, add, render, edited);
+    }
+    add.onclick = () => appendSize(color.sizes, rows, render, edited);
+    panel.replaceChildren(summary, add, rows);
+    render();
+  }
+
+  function openMasterSizes() {
     if (busy || !ready || sizeDialog.open) return;
     const template = current();
-    const original = bulk ? template.masterSizes || [] : color.sizes;
+    const original = template.masterSizes || [];
     const draftSizes = original.map(row => ({...row}));
     const session = {saving: false};
     sizeSession = session;
     const save = $('size-save');
     save.hidden = !canEdit;
     const content = $('size-content');
-    $('size-title').textContent = bulk ? '尺码总配置' : colorName(color, index) + ' · 尺码';
+    $('size-title').textContent = '全局尺码';
     const sizeCount = el('p', 'size-summary');
     const toolbar = el('div', 'size-toolbar');
     const add = el('button', 'text-button', '添加尺码');
@@ -358,7 +399,7 @@
     const picker = el('details', 'size-copy');
     const choices = el('div', 'size-choices');
     const note = el('p', 'listing-note');
-    picker.append(el('summary', '', bulk ? '应用到颜色' : '复制到…'), choices, note);
+    picker.append(el('summary', '', '应用到颜色'), choices, note);
 
     function checkbox(value, caption) {
       const label = el('label');
@@ -370,10 +411,10 @@
       return input;
     }
 
-    const allColors = checkbox('all', bulk ? '所有颜色' : '所有其他颜色');
+    const allColors = checkbox('all', '所有颜色');
     const targets = new Map();
     active().colors.forEach((other, position) => {
-      if (other !== color) targets.set(other, checkbox(other.id, colorName(other, position)));
+      targets.set(other, checkbox(other.id, colorName(other, position)));
     });
     // Reuse assigned IDs when the server saved the previous request but its response was lost.
     const copyIds = new Map();
@@ -381,7 +422,7 @@
     const updateCopy = () => {
       const wasHidden = picker.hidden;
       picker.hidden = !canEdit || !targets.size || !sizeChart(draftSizes).ready.length;
-      if (bulk && wasHidden && !picker.hidden) picker.open = true;
+      if (wasHidden && !picker.hidden) picker.open = true;
       if (picker.hidden) {
         picker.open = false;
         for (const input of targets.values()) input.checked = false;
@@ -389,7 +430,7 @@
       const selected = selectedColors();
       allColors.checked = selected.length > 0 && selected.length === targets.size;
       allColors.indeterminate = selected.length > 0 && !allColors.checked;
-      if (!session.saving) save.textContent = !selected.length ? '保存' : bulk ? '应用' : '保存并应用';
+      if (!session.saving) save.textContent = selected.length ? '应用' : '保存';
       note.textContent = '所选颜色未填完的尺码会保留。';
       note.hidden = !selected.some(item => sizeChart(item.sizes).drafts.length);
     };
@@ -417,8 +458,7 @@
     function buildChanges() {
       const changes = new Map(), overwrites = [], additions = [];
       const sourceChanged = JSON.stringify(draftSizes) !== JSON.stringify(original);
-      if (sourceChanged && !bulk) changes.set(color, draftSizes);
-      const masterSizes = sourceChanged && bulk ? draftSizes : undefined;
+      const masterSizes = sourceChanged ? draftSizes : undefined;
       const source = sizeChart(draftSizes).ready;
       for (const target of selectedColors()) {
         const {ready, drafts} = sizeChart(target.sizes);
@@ -480,39 +520,32 @@
       review.hidden = false;
       $('size-back').focus();
     };
-    add.onclick = () => {
-      if (!canEdit || busy) return;
-      if (draftSizes.length >= 30) { toast('每个颜色最多配置 30 个尺码'); return; }
-      draftSizes.push({id: uid(), name: '', sizeCode: ''});
-      render();
-      rows.lastElementChild.querySelector('input').focus();
-    };
-    const updateSummary = () => {
-      const named = sizeChart(draftSizes).ready;
-      const codes = named.slice(0, 6).map(row => row.sizeCode?.trim() || row.name.trim());
-      const pending = draftSizes.length - named.length;
-      const parts = [draftSizes.length ? `尺码（${named.length}）` : '配置尺码'];
-      if (named.length) parts.push(codes.join('、') + (named.length > codes.length ? '…' : ''));
-      if (pending) parts.push(`${pending} 行待填写`);
-      sizeCount.textContent = parts.join(' · ');
-    };
+    add.onclick = () => appendSize(draftSizes, rows, render, update);
     const update = () => {
-      updateSummary();
+      sizeCount.textContent = sizeSummary(draftSizes);
       updateCopy();
     };
     const render = () => {
       update();
       drawSizes(draftSizes, rows, add, render, update);
     };
-    picker.open = bulk;
+    picker.open = true;
     toolbar.append(add, picker);
     content.replaceChildren(sizeCount, toolbar, rows);
     render();
-    opener.focus({preventScroll: true});
+    bulkSizes.focus({preventScroll: true});
     sizeDialog.showModal();
   }
 
-  function drawSizes(sizes, container, add, render, updateSummary) {
+  function appendSize(sizes, rows, render, edited) {
+    if (!canEdit || busy) return;
+    if (sizes.length >= 30) { toast('每组尺码最多配置 30 个'); return; }
+    sizes.push({id: uid(), name: '', sizeCode: ''});
+    edited();
+    render();
+    rows.lastElementChild.querySelector('input').focus();
+  }
+  function drawSizes(sizes, container, add, render, edited) {
     container.replaceChildren();
     if (!sizes.length && !canEdit) {
       container.append(el('p', 'empty-list', '暂无尺码'));
@@ -532,7 +565,10 @@
           input.maxLength = key === 'name' ? 24 : 16;
           if (key === 'sizeCode') {
             input.spellcheck = false;
-            input.onblur = () => { input.value = size[key] = input.value.trim().toUpperCase(); updateSummary(); };
+            input.onblur = () => {
+              const code = input.value.trim().toUpperCase();
+              if (code !== input.value) { input.value = size[key] = code; edited(); }
+            };
           }
         } else {
           input.type = 'number';
@@ -550,7 +586,7 @@
             row.append(remove);
           }
           size[key] = placeholder ? input.value : input.value === '' ? null : input.valueAsNumber;
-          updateSummary();
+          edited();
         };
         label.append(input);
         row.append(label);
@@ -563,6 +599,7 @@
       remove.setAttribute('aria-label', `删除第 ${index + 1} 个尺码`);
       remove.onclick = () => {
         sizes.splice(index, 1);
+        edited();
         render();
         (container.children[index]?.querySelector('input') || add).focus();
       };
@@ -826,7 +863,10 @@
     lockControls();
     try {
       const saved = await pending;
-      if (sizeChanges) for (const [color, sizes] of sizeChanges) color.sizes = sizes;
+      if (sizeChanges) for (const [color, sizes] of sizeChanges) {
+        color.sizes = sizes;
+        openColorCharts.get(color)?.();
+      }
       if (masterSizes !== undefined) template.masterSizes = masterSizes;
       template.savedStyleIds = saved.variants.map(style => style.id);
       template.version = saved.version;

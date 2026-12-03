@@ -27,6 +27,7 @@ import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.nio.file.Files;
 import java.time.Duration;
+import java.math.BigDecimal;
 import java.util.*;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -156,28 +157,101 @@ class ProductCaptureTemplateMySqlTest {
     @Test void masterChartIsIndependentAndSurvivesOlderEditorsAndStyleRemoval() {
         String id = UUID.randomUUID().toString();
         String image = upload();
-        var small = new ProductCaptureTemplateService.Size(UUID.randomUUID().toString(), "S", "S", null, null, null, null);
+        var small = new ProductCaptureTemplateService.Size(UUID.randomUUID().toString(), "S", "S", BigDecimal.valueOf(66), null, null, null);
+        var colorSmall = new ProductCaptureTemplateService.Size(UUID.randomUUID().toString(), "S", "S", BigDecimal.valueOf(68), null, null, null);
         var large = new ProductCaptureTemplateService.Size(UUID.randomUUID().toString(), "L", "L", null, null, null, null);
-        var white = new ProductCaptureTemplateService.Color(UUID.randomUUID().toString(), "白色", "#fff", "WH", List.of(small));
+        var white = new ProductCaptureTemplateService.Color(UUID.randomUUID().toString(), "白色", "#fff", "WH", List.of(colorSmall));
         var first = new ProductCaptureTemplateService.Variant(UUID.randomUUID().toString(), "圆领", image, List.of(white), "A01", List.of(small));
         var second = new ProductCaptureTemplateService.Variant(UUID.randomUUID().toString(), "斜肩", image, List.of(white), "A02");
         var styles = List.of(first, second);
         var legacy = service.save(id, new ProductCaptureTemplateService.Save(0,"上衣","",styles),owner);
-        assertEquals(List.of(), legacy.masterSizes());
+        db.update("UPDATE product_capture_templates SET content_json=JSON_REMOVE(content_json,'$[0].masterSizes') WHERE id=?", id);
+        var originalMaster = service.get(id,owner).masterSizes();
+        assertEquals(List.of("S"), originalMaster.stream().map(ProductCaptureTemplateService.Size::sizeCode).toList());
+        assertEquals(66, originalMaster.getFirst().chestCm().intValueExact());
         var changed = new ProductCaptureTemplateService.Save(legacy.version(),"上衣","",styles,true,List.of(),null,List.of(large));
         var draft = service.save(id, changed, owner);
         assertEquals(draft, service.save(id, changed, owner));
         assertEquals(List.of(large), service.get(id,owner).masterSizes());
-        assertEquals(List.of(), service.requirePrintBase(id,owner).masterSizes());
+        assertEquals(originalMaster, service.requirePrintBase(id,owner).masterSizes());
         var oldEditor = new ProductCaptureTemplateService.Save(draft.version(),"上衣","",List.of(second),false,List.of(first.id()));
         var published = service.save(id, oldEditor, owner);
         assertEquals(List.of(large), service.get(id,owner).masterSizes());
-        assertEquals(List.of(small), published.variants().getFirst().colors().getFirst().sizes());
+        assertEquals(List.of(colorSmall), published.variants().getFirst().colors().getFirst().sizes());
         assertTrue(published.variants().getFirst().sizes().isEmpty());
         var clear = new ProductCaptureTemplateService.Save(published.version(),"上衣","",List.of(second),false,List.of(),null,List.of());
         service.save(id,clear,owner);
         assertEquals(List.of(), service.get(id,owner).masterSizes());
-        assertEquals(List.of(small), service.get(id,owner).variants().getFirst().colors().getFirst().sizes());
+        assertEquals(List.of(colorSmall), service.get(id,owner).variants().getFirst().colors().getFirst().sizes());
+    }
+
+    @Test void oldDraftShowsAllMeasuredSizesAndMasterDeletionsSurviveReload() {
+        String id = UUID.randomUUID().toString();
+        var rows = new ArrayList<ProductCaptureTemplateService.Size>();
+        var emptyRows = new ArrayList<ProductCaptureTemplateService.Size>();
+        var codes = List.of("S","M","L","XL","2XL","3XL");
+        for (int i = 0; i < codes.size(); i++) {
+            rows.add(new ProductCaptureTemplateService.Size(UUID.randomUUID().toString(), codes.get(i), codes.get(i),
+                    BigDecimal.valueOf(66 + 2*i), BigDecimal.valueOf(48 + 2*i),
+                    BigDecimal.valueOf(28 + i), BigDecimal.valueOf(28 + i)));
+            emptyRows.add(new ProductCaptureTemplateService.Size(UUID.randomUUID().toString(), "", "", null, null, null, null));
+        }
+        var apricot = new ProductCaptureTemplateService.Color(UUID.randomUUID().toString(), "杏色", "#F5EBD2", "APR", emptyRows);
+        var white = new ProductCaptureTemplateService.Color(UUID.randomUUID().toString(), "白色", "#FAFAFA", "WH", rows);
+        var style = new ProductCaptureTemplateService.Variant(UUID.randomUUID().toString(), "弹力短袖", upload(), List.of(apricot,white), "A10");
+        var styles = List.of(style);
+        service.save(id, new ProductCaptureTemplateService.Save(0,"SWEET ME A10","",styles,true,List.of(),null,List.of()),owner);
+        db.update("UPDATE product_capture_templates SET draft_json=JSON_REMOVE(draft_json,'$.variants[0].masterSizes') WHERE id=?",id);
+        String select = "SELECT version,fingerprint,draft_json FROM product_capture_templates WHERE id=?";
+        var before = db.queryForMap(select,id);
+
+        var opened = service.list(0,50,owner).items().getFirst();
+        assertTrue(opened.draft());
+        assertEquals(codes, opened.masterSizes().stream().map(ProductCaptureTemplateService.Size::sizeCode).toList());
+        for (int i = 0; i < rows.size(); i++) {
+            var size = opened.masterSizes().get(i);
+            assertEquals(66 + 2*i, size.chestCm().intValueExact());
+            assertEquals(48 + 2*i, size.lengthCm().intValueExact());
+            assertEquals(28 + i, size.shoulderCm().intValueExact());
+            assertEquals(28 + i, size.sleeveCm().intValueExact());
+        }
+        assertEquals(opened.masterSizes(), service.get(id,owner).masterSizes());
+        assertEquals(before, db.queryForMap(select,id));
+
+        var five = opened.masterSizes().subList(0,5);
+        var trimmed = service.save(id, new ProductCaptureTemplateService.Save(opened.version(),"上衣","",styles,true,List.of(),null,five),owner);
+        assertEquals(five, service.get(id,owner).masterSizes());
+        assertEquals(6, trimmed.variants().getFirst().colors().getLast().sizes().size());
+        var cleared = service.save(id, new ProductCaptureTemplateService.Save(trimmed.version(),"上衣","",styles,true,List.of(),null,List.of()),owner);
+        service.save(id,new ProductCaptureTemplateService.Save(cleared.version(),"上衣（改名）","",styles,true),owner);
+        assertEquals(List.of(), service.get(id,owner).masterSizes());
+        assertEquals(6, service.get(id,owner).variants().getFirst().colors().getLast().sizes().size());
+    }
+
+    @Test void legacyColorsContributeDistinctCodesAndLeaveConflictingMeasurementsForTheEditor() {
+        String id = UUID.randomUUID().toString(), image = upload();
+        var small = new ProductCaptureTemplateService.Size(UUID.randomUUID().toString(),"Small","S",BigDecimal.valueOf(66),BigDecimal.valueOf(48),null,null);
+        var alternate = new ProductCaptureTemplateService.Size(UUID.randomUUID().toString(),"Small","S",BigDecimal.valueOf(69),BigDecimal.valueOf(48),BigDecimal.valueOf(28),null);
+        var medium = new ProductCaptureTemplateService.Size(UUID.randomUUID().toString(),"Medium","M",null,null,null,null);
+        var white = new ProductCaptureTemplateService.Color(UUID.randomUUID().toString(),"白色","#FAFAFA","WH",List.of(small));
+        var red = new ProductCaptureTemplateService.Color(UUID.randomUUID().toString(),"红色","#AA0000","RD",List.of(alternate,medium));
+        var first = new ProductCaptureTemplateService.Variant(UUID.randomUUID().toString(),"圆领",image,List.of(white),"A10");
+        var second = new ProductCaptureTemplateService.Variant(UUID.randomUUID().toString(),"斜肩",image,List.of(red),"A12");
+        service.save(id, new ProductCaptureTemplateService.Save(0,"上衣","",List.of(first,second),false,List.of(),null,List.of()),owner);
+        db.update("UPDATE product_capture_templates SET content_json=JSON_REMOVE(content_json,'$[0].masterSizes') WHERE id=?",id);
+        var opened = service.get(id,owner);
+        var master = opened.masterSizes();
+        assertEquals(List.of("S","M"),master.stream().map(ProductCaptureTemplateService.Size::sizeCode).toList());
+        assertNull(master.getFirst().chestCm());
+        assertEquals(48,master.getFirst().lengthCm().intValueExact());
+        assertEquals(28,master.getFirst().shoulderCm().intValueExact());
+        assertNull(master.getFirst().sleeveCm());
+        assertEquals(66,opened.variants().getFirst().colors().getFirst().sizes().getFirst().chestCm().intValueExact());
+        assertEquals(69,opened.variants().getLast().colors().getFirst().sizes().getFirst().chestCm().intValueExact());
+
+        // Older clients omit the master field even when removing the style that supplied the M row.
+        service.save(id,new ProductCaptureTemplateService.Save(opened.version(),"改名","",List.of(first),false,List.of(second.id())),owner);
+        assertEquals(master,service.get(id,owner).masterSizes());
     }
 
     @Test void savesIndependentColorSizesAndPreservesThemOnOlderClientWrites() {
