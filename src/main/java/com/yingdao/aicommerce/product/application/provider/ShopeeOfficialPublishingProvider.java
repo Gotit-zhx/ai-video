@@ -3,6 +3,7 @@ package com.yingdao.aicommerce.product.application.provider;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.yingdao.aicommerce.common.exception.BusinessException;
 import com.yingdao.aicommerce.product.application.ProductPrintProductionService;
+import com.yingdao.aicommerce.product.application.ProductPrintListingProfile;
 import com.yingdao.aicommerce.product.application.CommerceSourceColorResolver;
 import com.yingdao.aicommerce.product.domain.ProductCapture;
 import com.yingdao.aicommerce.product.domain.ProductCaptureImage;
@@ -144,7 +145,6 @@ public class ShopeeOfficialPublishingProvider implements ProductPublishingProvid
         boolean variants = hasVariants(skus);
         rejectDryRunImages(images);
         int publishStock = requiredStock(request);
-        long categoryId = requiredLong(request, "categoryId", "Shopee 发布前必须选择官方叶子类目");
         var shippingSnapshot = com.yingdao.aicommerce.product.application.ProductListingLogisticsService.snapshotFrom(request);
         List<Map<String, Object>> logisticInfo = !shippingSnapshot.isEmpty() && listingLogistics != null
                 ? listingLogistics.resolve(connection, shippingSnapshot) : requiredLogisticInfo(request.get("logisticInfo"));
@@ -162,15 +162,23 @@ public class ShopeeOfficialPublishingProvider implements ProductPublishingProvid
         publishPrices.add(itemPrice);
         for (ProductCaptureSku sku : skus) publishPrices.add(requiredPrice(
                 ShopeePublishPricing.price(ShopeePublishPricing.sourcePrice(sku), request), "SKU 缺少有效发布价格"));
-        boolean templateOffer = com.yingdao.aicommerce.product.application.ProductPrintListingProfile.templateOffer(request);
-        List<?> publishAttributes = attributeResolver == null ? ShopeeMaterialDefaults.prepare(client, connection, categoryId, request)
-                : attributeResolver.prepare(capture, templateOffer ? referenceImages : images, connection, categoryId, request);
+        boolean templateOffer = ProductPrintListingProfile.templateOffer(request);
         ProductCapture titleSource = capture;
         if (templateOffer && capture.getTitle().isBlank()) {
             String title = listingTitles.generatePrintTitle(capture, referenceImages, "SHOPEE");
             titleSource = capture.forListing(title, capture.getDescription(), capture.getCurrency(),
                     capture.getPriceMin(), capture.getBrandName());
         }
+        long categoryId;
+        if (templateOffer && !request.containsKey("categoryId")) {
+            String productName = ProductPrintListingProfile.categoryProductName(capture, request, objectMapper);
+            if (productName.isEmpty() && capture.getTitle().isBlank()) productName = titleSource.getTitle();
+            categoryId = matchCategory(connection, productName);
+        } else {
+            categoryId = requiredLong(request, "categoryId", "Shopee 发布前必须选择官方叶子类目");
+        }
+        List<?> publishAttributes = attributeResolver == null ? ShopeeMaterialDefaults.prepare(client, connection, categoryId, request)
+                : attributeResolver.prepare(capture, templateOffer ? referenceImages : images, connection, categoryId, request);
         String publishTitle = ShopeeProductTitle.prepare(titleSource, client, connection, categoryId, publishPrices);
 
         Map<String,Object> sizeChart = sizeCharts == null ? Map.of() : sizeCharts.prepare(capture, images, connection, categoryId, request);
@@ -262,6 +270,7 @@ public class ShopeeOfficialPublishingProvider implements ProductPublishingProvid
             receipt.put("apiVersion", "v2");
             receipt.put("externalShopId", connection.shop().getExternalShopId());
             receipt.put("itemId", itemId);
+            receipt.put("categoryId", categoryId);
             receipt.put("publishedTitle", publishTitle);
             receipt.put("sizeChartUploaded", !sizeChart.isEmpty());
             receipt.put("priceBasis", request.containsKey("publishPrice") ? "EXPLICIT_PRICE" : "SKU_ORIGINAL_PRICE_WITH_CURRENT_FALLBACK");
@@ -898,6 +907,32 @@ public class ShopeeOfficialPublishingProvider implements ProductPublishingProvid
     int requiredStock(Map<String, Object> request) {
         return strictStock(request.get("publishStock"),
                 "发布库存必须是 0 到 999999 的整数；库存无需采集，但发布时必须填写");
+    }
+
+    long matchCategory(MarketplaceAccess.Connection connection, String itemName) {
+        if (itemName.isBlank()) throw conflict("缺少商品名称或版型名称，无法匹配 Shopee 类目");
+        Map<String, Object> recommended = client.shopGet("/api/v2/product/category_recommend", connection,
+                Map.of("item_name", itemName));
+        if (!(recommended.get("response") instanceof Map<?, ?> suggestions)
+                || !(suggestions.get("category_id") instanceof List<?> candidates) || candidates.isEmpty())
+            throw conflict("Shopee 没有为此商品推荐类目，请核对商品名称和版型");
+
+        Map<String, Object> catalog = client.shopGet("/api/v2/product/get_category", connection, Map.of("language", "en"));
+        if (!(catalog.get("response") instanceof Map<?, ?> response)
+                || !(response.get("category_list") instanceof List<?> categories) || categories.isEmpty())
+            throw conflict("未能读取目标店铺的 Shopee 类目，请重试");
+        var leaves = new LinkedHashSet<String>();
+        for (Object row : categories) {
+            if (row instanceof Map<?, ?> category && Boolean.FALSE.equals(category.get("has_children"))
+                    && category.get("category_id") != null)
+                leaves.add(category.get("category_id").toString());
+        }
+        // Shopee ranks suggestions for this item. Only use IDs present as leaves in the same shop.
+        for (Object id : candidates) {
+            if (id != null && leaves.contains(id.toString()))
+                return positiveLong(id, "Shopee 推荐类目编号无效");
+        }
+        throw conflict("Shopee 推荐的类目均不在目标店铺的可用叶子类目中，请核对商品名称和版型");
     }
 
     private long requiredLong(Map<String, Object> request, String key, String message) {

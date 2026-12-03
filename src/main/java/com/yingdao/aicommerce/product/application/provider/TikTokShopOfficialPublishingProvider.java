@@ -129,8 +129,10 @@ public class TikTokShopOfficialPublishingProvider implements ProductPublishingPr
         skus = ProductPrintListingProfile.applyOffer(skus, request, objectMapper);
         rejectDryRunImages(images);
         int stock = requiredStock(request);
-        String categoryId = requiredText(request, "categoryId",
-                "TikTok Shop 发布前必须选择官方叶子类目");
+        boolean templateOffer = ProductPrintListingProfile.templateOffer(request);
+        String categoryId = text(request.get("categoryId"));
+        boolean recommendCategory = templateOffer && categoryId == null;
+        if (categoryId == null && !recommendCategory) throw conflict("TikTok Shop 发布前必须选择官方叶子类目");
         String warehouseId = text(request.get("warehouseId"));
         if (warehouseId == null) {
             var warehouseResponse = client.apiGet("/logistics/202309/warehouses",connection.tokens().accessToken(),
@@ -154,16 +156,21 @@ public class TikTokShopOfficialPublishingProvider implements ProductPublishingPr
         buildSkus(capture, skus, request, warehouseId, stock, Map.of());
         String categoryVersion = requiresCategoryVersionV2(connection.shop().getRegion()) ? "v2"
                 : fallback(text(request.get("categoryVersion")), "v1");
-        if ("LOCAL_REPLICATION".equals(listingCapability.listingMethod())) {
-            requireAvailableCrossBorderCategory(connection, categoryId, categoryVersion);
+        String publishTitle = templateOffer && capture.getTitle().isBlank()
+                ? listingTitles.generatePrintTitle(capture, referenceImages, "TIKTOK_SHOP") : capture.getTitle();
+        if (recommendCategory) {
+            // The listing title is already resolved for this site. Look up independent source/style
+            // evidence rather than re-reading the same operator-entered title from the profile.
+            String productName = ProductPrintListingProfile.categoryProductName(capture, Map.of(), objectMapper);
+            categoryId = recommendCategory(connection, publishTitle, productName, categoryVersion);
         }
-        boolean templateOffer = ProductPrintListingProfile.templateOffer(request);
+        if (recommendCategory || "LOCAL_REPLICATION".equals(listingCapability.listingMethod())) {
+            requireAvailableCategory(connection, categoryId, categoryVersion);
+        }
         List<Map<String, Object>> productAttributes = attributeResolver.resolve(connection, capture,
                 categoryId, categoryVersion, request.get("productAttributes"), referenceImages,
                 templateOffer ? listingAttributeVision : null, ProductPrintListingProfile.material(request),
                 ProductPrintListingProfile.hasFixedAttributes(request) ? ProductPrintListingProfile.fixedAttributes(request) : null);
-        String publishTitle = templateOffer && capture.getTitle().isBlank()
-                ? listingTitles.generatePrintTitle(capture, referenceImages, "TIKTOK_SHOP") : capture.getTitle();
         Map<String, Object> categoryRules = client.apiGet(
                 "/product/" + client.apiVersion() + "/categories/" + categoryId + "/rules",
                 connection.tokens().accessToken(), connection.shop().getShopCipher(),
@@ -236,6 +243,9 @@ public class TikTokShopOfficialPublishingProvider implements ProductPublishingPr
             receipt.put("inventoryAllocationMode", inventoryRule.get("allocation_mode"));
         }
         receipt.put("apiVersion", client.apiVersion());
+        receipt.put("categoryId", categoryId);
+        receipt.put("categoryVersion", categoryVersion);
+        if (recommendCategory) receipt.put("categorySource", "TIKTOK_RECOMMEND_CATEGORY");
         receipt.put("externalShopId", connection.shop().getExternalShopId());
         receipt.put("productId", productId);
         receipt.put("imageCount", uploaded.uploadedCount());
@@ -266,7 +276,32 @@ public class TikTokShopOfficialPublishingProvider implements ProductPublishingPr
         return new PublishResult(productId, receipt);
     }
 
-    void requireAvailableCrossBorderCategory(MarketplaceAccess.Connection connection,
+    String recommendCategory(MarketplaceAccess.Connection connection, String title, String productName,
+                             String categoryVersion) {
+        String region = String.valueOf(connection.shop().getRegion()).toUpperCase(Locale.ROOT);
+        int minimum = Set.of("DE", "ES", "FR", "IE", "IT", "JP", "UK", "GB", "US", "BR", "MX").contains(region) ? 1 : 25;
+        int maximum = Set.of("BR", "MX").contains(region) ? 300 : 255;
+        String recommendationTitle = title;
+        if (recommendationTitle == null || recommendationTitle.codePointCount(0, recommendationTitle.length()) < minimum)
+            recommendationTitle = productName;
+        if (recommendationTitle == null || recommendationTitle.codePointCount(0, recommendationTitle.length()) < minimum)
+            throw conflict("TikTok Shop 无法根据现有商品名称推荐类目，请在模板中填写完整商品标题");
+        if (recommendationTitle.codePointCount(0, recommendationTitle.length()) > maximum)
+            recommendationTitle = recommendationTitle.substring(0, recommendationTitle.offsetByCodePoints(0, maximum));
+        var body = new LinkedHashMap<String, Object>();
+        body.put("category_version", categoryVersion);
+        body.put("product_title", recommendationTitle);
+        if (text(productName) != null && !productName.equals(recommendationTitle)) {
+            body.put("origin_platform_product_type", productName);
+        }
+        var response = client.apiPost("/product/" + client.apiVersion() + "/categories/recommend",
+                connection, Map.of(), body);
+        String leafId = text(nestedText(response, "data", "leaf_category_id"));
+        if (leafId == null) throw conflict("TikTok Shop 未能根据商品名称匹配官方叶子类目，请补充模板商品标题后重试");
+        return leafId;
+    }
+
+    void requireAvailableCategory(MarketplaceAccess.Connection connection,
                                              String categoryId, String categoryVersion) {
         Map<String, Object> response;
         try {
@@ -275,7 +310,7 @@ public class TikTokShopOfficialPublishingProvider implements ProductPublishingPr
                     Map.of("locale", "en-US", "category_version", categoryVersion));
         } catch (RuntimeException exception) {
             BusinessException failure = new BusinessException(HttpStatus.BAD_GATEWAY,
-                    "读取目标跨境店铺类目权限失败，请稍后重试；尚未提交商品");
+                    "读取目标店铺类目权限失败，请稍后重试；尚未提交商品");
             failure.initCause(exception);
             throw failure;
         }
@@ -283,30 +318,30 @@ public class TikTokShopOfficialPublishingProvider implements ProductPublishingPr
         for (Map<String, Object> category : objectList(objectValue(response == null ? null : response.get("data")).get("categories"))) {
             String id = text(category.get("id"));
             if (id != null && categories.putIfAbsent(id, category) != null) {
-                throw conflict("目标跨境店铺返回了重复类目信息，请重新读取类目后重试；尚未提交商品");
+                throw conflict("目标店铺返回了重复类目信息，请重新读取类目后重试；尚未提交商品");
             }
         }
         Map<String, Object> selected = categories.get(categoryId);
         if (selected == null || !Boolean.TRUE.equals(selected.get("is_leaf"))) {
-            throw conflict("所选类目不是目标跨境店铺返回的有效叶子类目，请切换店铺或重新读取类目；尚未提交商品");
+            throw conflict("所选类目不是目标店铺返回的有效叶子类目，请切换店铺或重新读取类目；尚未提交商品");
         }
         String currentId = categoryId;
         Set<String> visited = new HashSet<>();
         while (currentId != null && !"0".equals(currentId)) {
             Map<String, Object> category = categories.get(currentId);
             if (category == null || !visited.add(currentId)) {
-                throw conflict("目标跨境店铺类目层级信息不完整，请重新读取类目后重试；尚未提交商品");
+                throw conflict("目标店铺类目层级信息不完整，请重新读取类目后重试；尚未提交商品");
             }
             Object rawStatuses = category.get("permission_statuses");
             if (!(rawStatuses instanceof List<?> statuses) || statuses.isEmpty()
                     || !statuses.stream().allMatch("AVAILABLE"::equals)) {
-                throw conflict("当前跨境店铺未开通或尚未确认所选商品类目“"
+                throw conflict("当前店铺未开通或尚未确认所选商品类目“"
                         + fallback(text(selected.get("local_name")), fallback(text(selected.get("name")), categoryId))
                         + "”的发布权限，请切换已开通该类目的店铺，或开通后重试；尚未提交商品");
             }
             currentId = text(category.get("parent_id"));
             if (currentId == null) {
-                throw conflict("目标跨境店铺类目层级信息不完整，请重新读取类目后重试；尚未提交商品");
+                throw conflict("目标店铺类目层级信息不完整，请重新读取类目后重试；尚未提交商品");
             }
         }
     }

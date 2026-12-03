@@ -130,7 +130,7 @@ public class ProductPublishWorkflowService {
             var savedRequest = request(sameKey);
             var savedOffer = ProductPrintListingProfile.selected(savedRequest, objectMapper);
             if (savedOffer != null) {
-                savedOffer.apply(body, objectMapper);
+                savedOffer.applyFrozen(body, savedRequest, objectMapper);
                 if (savedRequest.containsKey("warehouseId")) body.put("warehouseId", savedRequest.get("warehouseId"));
             }
             if (savedRequest.containsKey(ProductPrintImagePlan.SNAPSHOT))

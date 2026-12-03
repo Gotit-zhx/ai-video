@@ -294,7 +294,7 @@ class ProductMultiStylePrintTest {
         var frozen = workflows.request(inserted.getValue());
         assertEquals(draft.printSkus(), result.workflow().printSkus());
         assertEquals("warehouse-shop-template", frozen.get("warehouseId"));
-        assertEquals("456", frozen.get("categoryId"));
+        assertFalse(frozen.containsKey("categoryId"));
         assertTrue(ProductPrintListingProfile.hasFixedAttributes(frozen));
         assertEquals(shared,ProductPrintListingProfile.fixedAttributes(frozen));
         assertEquals("混纺",ProductPrintListingProfile.material(frozen));

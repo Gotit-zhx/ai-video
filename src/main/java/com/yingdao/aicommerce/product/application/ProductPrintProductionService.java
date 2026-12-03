@@ -217,13 +217,15 @@ public class ProductPrintProductionService {
             raw.put(PrintComposition.FIELD, compositions);
         }
         if (templateOnly) {
+            if (!"UPLOAD".equals(source.getSourcePlatform()) && source.getTitle() != null && !source.getTitle().isBlank())
+                raw.put("printSourceTitle", source.getTitle());
             raw.put(ProductPrintListingProfile.PROFILES, profiles);
             raw.put(ProductPrintListingProfile.STYLE, new ProductCaptureTemplateService.VariantView(variant.id(), variant.name(),
                     null, null, null, colors, style, sizes));
         }
         var draft = new ProductCapture(org, user.userId(), key, hash, source.getSourcePlatform(),
                 source.getSourceUrl(), source.getSourceShopId(), source.getSourceProductId(), title, description,
-                templateOnly ? primary.categoryId() : source.getCategoryName(),
+                source.getCategoryName(),
                 templateOnly ? primary.brandName() : source.getBrandName(),
                 templateOnly ? primary.currency() : source.getCurrency(), priceMin, priceMax,
                 json.writeValueAsString(normalized), json.writeValueAsString(raw));

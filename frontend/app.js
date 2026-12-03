@@ -7661,7 +7661,7 @@ async function submitProductBulkUpload(event) {
       const profiles = capture?.rawData?.printListingProfiles;
       const fromTemplate = confirmedTemplate || Array.isArray(profiles) && profiles.length > 0;
       const platform = normalizedMarketplacePlatform(targetShop?.platform || item.payload?.destinationPlatform
-        || (fromTemplate ? profiles?.find(profile => profile.price && profile.stock != null && profile.categoryId)?.platform : null)
+        || (fromTemplate ? profiles?.find(profile => profile.price && profile.stock != null)?.platform : null)
         || 'SHOPEE');
       const base = {confirmed: true, destinationPlatform: platform, shopId: item.shopId, idempotencyKey: item.idempotencyKey,
         ...ProductBulkUpload.stylePayload(item),

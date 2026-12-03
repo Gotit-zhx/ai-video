@@ -6,6 +6,7 @@ import com.yingdao.aicommerce.product.domain.ProductCapture;
 import com.yingdao.aicommerce.product.domain.ProductCaptureSku;
 import org.springframework.http.HttpStatus;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
@@ -13,15 +14,17 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.TreeMap;
 
 /** Listing facts entered on a V2 style template and frozen for each target shop. */
 public record ProductPrintListingProfile(String platform, String region, String title, BigDecimal price,
-                                         Integer stock, String categoryId, String brandId, String brandName,
+                                         Integer stock, @JsonInclude(JsonInclude.Include.NON_EMPTY) String categoryId, String brandId, String brandName,
                                          List<Attribute> attributes,
                                          @JsonInclude(JsonInclude.Include.NON_EMPTY)
                                          String material,
@@ -100,7 +103,6 @@ public record ProductPrintListingProfile(String platform, String region, String 
             PublishExchangeRates.currency(region);
             if (!seen.add(platform + ":" + region)) throw bad("同一平台站点只能配置一份上架资料");
             String title = text(profile.title(), 255, "商品标题");
-            String category = optionalId(profile.categoryId(), "类目编号");
             String brand = optionalId(profile.brandId(), "品牌编号");
             String brandName = text(profile.brandName(), 128, "品牌名称");
             BigDecimal price = profile.price();
@@ -108,7 +110,7 @@ public record ProductPrintListingProfile(String platform, String region, String 
                     || price.compareTo(new BigDecimal("9999999999.99")) > 0)) throw bad("售价须为有效正数，最多 2 位小数");
             Integer stock = profile.stock();
             if (stock != null && (stock < 0 || stock > 99999)) throw bad("库存须为 0 至 99999 的整数");
-            result.add(new ProductPrintListingProfile(platform, region, title, price, stock, category, brand,
+            result.add(new ProductPrintListingProfile(platform, region, title, price, stock, null, brand,
                     brandName, normalizeAttributes(profile.attributes()), text(profile.material(), 128, "材质")));
         }
         return List.copyOf(result);
@@ -141,7 +143,6 @@ public record ProductPrintListingProfile(String platform, String region, String 
         var missing = new ArrayList<String>();
         if (price == null) missing.add("售价");
         if (stock == null) missing.add("库存");
-        if (categoryId.isBlank()) missing.add("官方类目");
         if (!brandName.isBlank() && (brandId.isBlank() || "0".equals(brandId))) missing.add("品牌编号");
         if (!brandId.isBlank() && !"0".equals(brandId) && "SHOPEE".equals(platform) && brandName.isBlank())
             missing.add("品牌名称");
@@ -165,8 +166,13 @@ public record ProductPrintListingProfile(String platform, String region, String 
 
     void apply(Map<String, Object> request, ObjectMapper json) {
         requireComplete();
-        request.put(SNAPSHOT, json.convertValue(this, new TypeReference<Map<String, Object>>() {}));
-        request.put("categoryId", categoryId);
+        // Legacy category and enum IDs belong to the old platform leaf. A newly queued
+        // offer resolves a fresh leaf and uses its named physical attributes instead.
+        var offer = new ProductPrintListingProfile(platform, region, title, price, stock, null,
+                brandId, brandName, List.of(), material, fixedAttributes);
+        request.put(SNAPSHOT, json.convertValue(offer, new TypeReference<Map<String, Object>>() {}));
+        request.remove("categoryId");
+        request.put("productAttributes", List.of());
         request.remove("autoConvertPrice");
         request.remove("exchangeRateSnapshot");
         request.remove("publishPrice");
@@ -180,16 +186,41 @@ public record ProductPrintListingProfile(String platform, String region, String 
             request.put("shopeePayload", Map.of("brand", brandId.isBlank() || "0".equals(brandId)
                     ? Map.of("brand_id", 0, "original_brand_name", "NoBrand")
                     : Map.of("brand_id", Long.parseLong(brandId), "original_brand_name", brandName)));
-            request.put("productAttributes", attributes.stream().map(attribute -> Map.of("attribute_id", Long.parseLong(attribute.id()),
-                    "attribute_value_list", attribute.values().stream().map(value -> Map.of(
-                            "value_id", value.id().isBlank() ? 0L : Long.parseLong(value.id()),
-                            "original_value_name", value.name())).toList())).toList());
         } else {
             if (!brandId.isBlank() && !"0".equals(brandId)) request.put("brandId", brandId);
-            request.put("productAttributes", attributes.stream().map(attribute -> Map.of("id", attribute.id(),
-                    "values", attribute.values().stream().map(value -> value.id().isBlank()
-                            ? Map.of("name", value.name()) : Map.of("id", value.id())).toList())).toList());
         }
+    }
+
+    void applyFrozen(Map<String, Object> request, Map<String, Object> frozen, ObjectMapper json) {
+        apply(request, json);
+        // Keep the historical request and its idempotency fingerprint reproducible.
+        request.put(SNAPSHOT, frozen.get(SNAPSHOT));
+        if (frozen.containsKey("categoryId")) request.put("categoryId", frozen.get("categoryId"));
+        if (frozen.containsKey("productAttributes")) request.put("productAttributes", frozen.get("productAttributes"));
+    }
+
+    public static String categoryProductName(ProductCapture capture, Map<String, Object> request, ObjectMapper json) {
+        if (request.get(SNAPSHOT) instanceof Map<?, ?> profile && profile.get("title") instanceof String title
+                && usableProductName(title.strip())) return title.strip();
+        var raw = json.readTree(Objects.toString(capture.getRawData(), "{}"));
+        String sourceTitle = raw.path("printSourceTitle").asString("").strip();
+        if (usableProductName(sourceTitle)) return sourceTitle;
+        // An older print draft may only have a template name as its title. Use the
+        // garment names in its saved layouts, even when the captured file was an upload.
+        var names = new LinkedHashSet<String>();
+        for (var layout : raw.path(ProductPrintProductionService.PrintComposition.FIELD))
+            addGarmentName(names, layout.path("style"));
+        if (names.isEmpty()) addGarmentName(names, raw.path(STYLE));
+        return String.join(" / ", names);
+    }
+
+    private static void addGarmentName(Set<String> names, JsonNode style) {
+        String name = style.path("name").asString("").strip();
+        if (usableProductName(name) && !name.equalsIgnoreCase(style.path("styleCode").asString(""))) names.add(name);
+    }
+
+    private static boolean usableProductName(String value) {
+        return !value.isBlank() && !value.matches("(?i)[a-z]{0,5}[-_ ]?[0-9]+");
     }
 
     public static List<ProductCaptureSku> applyOffer(List<ProductCaptureSku> skus, Map<String, Object> request, ObjectMapper json) {

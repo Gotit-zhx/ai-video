@@ -214,21 +214,23 @@ test('matching legacy materials are shown without writing a shared value on unre
   assert.deepEqual(h.writes[0].variants[0].listingProfiles.map(profile => profile.material),['Cotton','Cotton']);
 });
 
-test('listing profiles hide attribute editing and preserve existing attributes on save', async t => {
+test('listing profiles hide category selection and preserve existing site attributes on save', async t => {
   const template = storedTemplate();
   const attributes = [{id:'123', values:[{id:'456', name:''}]}];
   template.variants[0].listingProfiles[0].attributes = attributes;
+  template.variants[0].listingProfiles[0].categoryId = '123';
   const h = await workspace(t, {template});
   for (const tab of [h.shopee, h.tiktok]) {
     tab.click();
     assert.doesNotMatch(h.panel(tab).textContent, /类目属性|添加属性|删除此站点|补填缺少的必填属性/);
-    assert.match(h.panel(tab).textContent, /读取官方类目/);
+    assert.doesNotMatch(h.panel(tab).textContent, /官方类目编号|读取官方类目/);
   }
   h.shopee.click();
   h.input(h.title(h.shopee), 'New Shopee title');
   h.get('#ct-save').click();
   await new Promise(setImmediate);
   assert.deepEqual(h.writes[0].variants[0].listingProfiles[0].attributes, attributes);
+  assert.equal(h.writes[0].variants[0].listingProfiles[0].categoryId, undefined);
 });
 
 test('existing multiple sites stay stored and can be viewed individually, including in read-only mode', async t => {

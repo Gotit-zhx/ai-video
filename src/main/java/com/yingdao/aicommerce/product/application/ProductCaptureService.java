@@ -868,7 +868,7 @@ public class ProductCaptureService {
             printOffer = ProductPrintListingProfile.selected(printRequest, objectMapper);
             if (printOffer == null || !ProductPrintProductionService.directListing(printRequest))
                 throw badRequest("请从采集链接的开始上架入口提交套版商品");
-            printOffer.apply(body, objectMapper);
+            printOffer.applyFrozen(body, printRequest, objectMapper);
             body.put(ProductPrintProductionService.DIRECT_LISTING, true);
             for (String field : List.of("warehouseId", "publishStock", "skuStocks")) {
                 if (printRequest.containsKey(field)) body.put(field, printRequest.get(field));

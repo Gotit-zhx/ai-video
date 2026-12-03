@@ -152,6 +152,57 @@ class TikTokProductAttributeResolverTest {
     }
 
     @Test
+    void fixedAttributesResolveCompleteOfficialChoicesBeforeSplittingOrUsingCustomText() {
+        var season = property("100397", "Season", false, "1001161", "Spring", "1001162", "Summer");
+        var style = property("100398", "Style", false, "1001165", "Basic", "1001171", "Cute", "1001176", "Street",
+                "pair", "Street Style", "combo", "Basic / Formal");
+        var neck = property("100393", "Neckline", false, "1001126", "Crew neck");
+        season.put("is_multiple_selection", true);
+        style.put("is_multiple_selection", true);
+        style.put("is_customizable", true);
+        neck.put("is_customizable", true);
+        var connection = targetDefinitions(List.of(season, style, neck));
+        var source = capture(Map.of());
+        assertThat(resolver.resolve(connection, source, "601302", "v2", null, List.of(), null, "",
+                Map.of("season", "spring  summer", "style", "basic cute  street", "neckline", "round  neck")))
+                .containsExactlyInAnyOrder(
+                        Map.of("id", "100397", "values", List.of(Map.of("id","1001161"), Map.of("id","1001162"))),
+                        Map.of("id", "100398", "values", List.of(Map.of("id","1001165"), Map.of("id","1001171"), Map.of("id","1001176"))),
+                        attribute("100393", "1001126"));
+        assertThat(resolver.resolve(connection, source, "601302", "v2", null, List.of(), null, "",
+                Map.of("season", "春季、夏季", "style", "Street Style / Cute"))).containsExactlyInAnyOrder(
+                        Map.of("id", "100397", "values", List.of(Map.of("id","1001161"), Map.of("id","1001162"))),
+                        Map.of("id", "100398", "values", List.of(Map.of("id","pair"), Map.of("id","1001171"))));
+        assertThat(resolver.resolve(connection, source, "601302", "v2", null, List.of(), null, "",
+                Map.of("style", "Basic / Formal"))).containsExactly(attribute("100398", "combo"));
+        assertThat(resolver.resolve(connection, source, "601302", "v2", null, List.of(), null, "",
+                Map.of("style", "Original artwork"))).containsExactly(Map.of("id","100398",
+                "values",List.of(Map.of("name","Original artwork"))));
+        assertThatThrownBy(() -> resolver.resolve(connection, source, "601302", "v2", null, List.of(), null, "",
+                Map.of("style", "Basic Mystery"))).hasMessageContaining("风格");
+        assertThatThrownBy(() -> resolver.resolve(connection, source, "601302", "v2", null, List.of(), null, "",
+                Map.of("season", "spring/not-a-season"))).hasMessageContaining("季节");
+        season.put("is_multiple_selection", false);
+        season.put("is_customizable", true);
+        assertThatThrownBy(() -> resolver.resolve(connection, source, "601302", "v2", null, List.of(), null, "",
+                Map.of("season", "spring summer"))).hasMessageContaining("季节");
+    }
+
+    @Test
+    void ambiguousWhitespaceSplitRequiresUnambiguousChoiceBoundaries() {
+        var style = property("style", "Style", false, "a", "Old School", "b", "Old", "c", "School Style", "d", "Style");
+        style.put("is_multiple_selection", true);
+        style.put("is_customizable", true);
+        var connection = targetDefinitions(List.of(style));
+        var source = capture(Map.of());
+        assertThatThrownBy(() -> resolver.resolve(connection, source, "601302", "v2", null, List.of(), null, "",
+                Map.of("style", "Old School Style"))).hasMessageContaining("风格");
+        assertThat(resolver.resolve(connection, source, "601302", "v2", null, List.of(), null, "",
+                Map.of("style", "Old School,Style"))).containsExactly(Map.of("id", "style",
+                "values", List.of(Map.of("id", "a"), Map.of("id", "d"))));
+    }
+
+    @Test
     void readsTheTargetShopLeafDefinitionsWithTheExactCategoryVersion() {
         Shop shop = mock(Shop.class);
         when(shop.getShopCipher()).thenReturn("target-shop-cipher");

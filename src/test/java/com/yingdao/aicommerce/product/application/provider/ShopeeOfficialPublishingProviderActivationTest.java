@@ -30,6 +30,34 @@ class ShopeeOfficialPublishingProviderActivationTest {
     private static final long ITEM_ID = 2300069665L;
 
     @Test
+    void matchesOfficialRecommendationsAgainstThisShopsLeafCategoriesInRankOrder() {
+        var client = mock(ShopeeOfficialClient.class);
+        var shop = connection();
+        String title = "Women's short-sleeve T-shirt";
+        when(client.shopGet("/api/v2/product/category_recommend", shop, Map.of("item_name", title)))
+                .thenReturn(Map.of("response", Map.of("category_id", List.of(90, 12, 31, 24))));
+        when(client.shopGet("/api/v2/product/get_category", shop, Map.of("language", "en")))
+                .thenReturn(Map.of("response", Map.of("category_list", List.of(
+                        Map.of("category_id", 12L, "has_children", true),
+                        Map.of("category_id", 24L, "has_children", false),
+                        Map.of("category_id", 31L, "has_children", false)))));
+        assertThat(provider(client).matchCategory(shop, title)).isEqualTo(31L);
+    }
+
+    @Test
+    void stopsIfThereIsNoRecommendedShopLeaf() {
+        var client = mock(ShopeeOfficialClient.class);
+        var shop = connection();
+        when(client.shopGet("/api/v2/product/category_recommend", shop, Map.of("item_name", "T-shirt")))
+                .thenReturn(Map.of("response", Map.of("category_id", List.of(10))));
+        when(client.shopGet("/api/v2/product/get_category", shop, Map.of("language", "en")))
+                .thenReturn(Map.of("response", Map.of("category_list", List.of(
+                        Map.of("category_id", 20, "has_children", false)))));
+        assertThatThrownBy(() -> provider(client).matchCategory(shop, "T-shirt")).hasMessageContaining("可用叶子类目");
+        assertThatThrownBy(() -> provider(client).matchCategory(shop, " ")).hasMessageContaining("缺少商品名称");
+    }
+
+    @Test
     void activationRequiresTargetInSuccessListWithUnlistFalse() {
         ShopeeOfficialPublishingProvider provider = provider(mock(ShopeeOfficialClient.class));
         Map<String, Object> confirmed = Map.of("response", Map.of(

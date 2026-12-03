@@ -128,12 +128,25 @@ class ShopeeProductVideoPublicationTest {
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.CsvSource({"false,6", "true,6", "false,30", "false,60"})
     void oneV2ItemGetsAllModelsBeforeFirstActivation(boolean useAiTitle, int skuCount) {
-        ProductCapture capture = useAiTitle ? this.capture.forListing("", this.capture.getDescription(),
-                this.capture.getCurrency(), this.capture.getPriceMin(), this.capture.getBrandName()) : this.capture;
+        String generatedTitle = "Women Printed Short Sleeve Crew Neck Tee";
+        var capture = useAiTitle ? new ProductCapture("org-1", "user-1", "upload-draft", "fingerprint", "UPLOAD",
+                "urn:heyi:print-upload:test", null, "upload", "", "Description", null, null, "MYR",
+                new BigDecimal("20"), new BigDecimal("20"), "{}", """
+                {"printListingStyle":{"name":"A10","styleCode":"A10"}}
+                """) : this.capture;
         var titles = mock(com.yingdao.aicommerce.product.application.ProductListingTitleService.class);
         org.springframework.test.util.ReflectionTestUtils.setField(provider, "listingTitles", titles);
-        if (useAiTitle) when(titles.generatePrintTitle(eq(capture), anyList(), eq("SHOPEE")))
-                .thenReturn("Women Printed Short Sleeve Crew Neck Tee");
+        if (useAiTitle) {
+            var reference = new ProductCaptureImage("org-1", capture.getId(), "https://source.invalid/upload.png",
+                    "MAIN", "", 0, "image/png", "{}");
+            reference.processed("https://processed.invalid/input.png");
+            when(images.selectList(any())).thenReturn(List.of(reference));
+            when(titles.generatePrintTitle(capture, List.of(reference), "SHOPEE")).thenReturn(generatedTitle);
+            when(client.shopGet("/api/v2/product/category_recommend", connection, Map.of("item_name", generatedTitle)))
+                    .thenReturn(Map.of("response", Map.of("category_id", List.of(2))));
+            when(client.shopGet("/api/v2/product/get_category", connection, Map.of("language", "en")))
+                    .thenReturn(Map.of("response", Map.of("category_list", List.of(Map.of("category_id", 2, "has_children", false)))));
+        }
         var matrix = PrintSkuMatrix.create(capture, skuCount);
         var assets = matrix.imageAssets(capture);
         org.springframework.test.util.ReflectionTestUtils.setField(provider, "mainImageAssets", assets);
@@ -164,17 +177,22 @@ class ShopeeProductVideoPublicationTest {
         var body = new java.util.LinkedHashMap<>(request());
         body.put("printDirectListing", true);
         body.put("skuStocks", matrix.stocks(12));
-        body.put("printListingProfile", new com.yingdao.aicommerce.product.application.ProductPrintListingProfile(
-                "SHOPEE", "MY", capture.getTitle(), new BigDecimal("21.50"), 12, "2", "", "", List.of()));
+        body.put("printListingProfile", Map.of("platform", "SHOPEE", "region", "MY", "title", capture.getTitle(),
+                "price", new BigDecimal("21.50"), "stock", 12, "attributes", List.of()));
+        if (useAiTitle) body.remove("categoryId");
 
         var result = provider.publish(capture, "SHOPEE", connection.shop().getId(), body, () -> events.add("create_boundary"));
 
         @SuppressWarnings("unchecked") ArgumentCaptor<Map<String, Object>> variations = ArgumentCaptor.forClass(Map.class);
         @SuppressWarnings("unchecked") ArgumentCaptor<Map<String, Object>> created = ArgumentCaptor.forClass(Map.class);
         var calls = inOrder(client);
+        if (useAiTitle) {
+            verify(titles).generatePrintTitle(eq(capture), anyList(), eq("SHOPEE"));
+            verifyNoMoreInteractions(titles);
+            calls.verify(client).shopGet("/api/v2/product/category_recommend", connection, Map.of("item_name", generatedTitle));
+        } else verifyNoInteractions(titles);
         calls.verify(client).shopPost(eq("/api/v2/product/add_item"), eq(connection), created.capture());
-        if (useAiTitle) assertThat(created.getValue()).containsEntry("item_name", "Women Printed Short Sleeve Crew Neck Tee");
-        else verifyNoInteractions(titles);
+        if (useAiTitle) assertThat(created.getValue()).containsEntry("item_name", generatedTitle).containsEntry("category_id", 2L);
         calls.verify(client).shopPost(eq("/api/v2/product/init_tier_variation"), eq(connection), variations.capture());
         @SuppressWarnings("unchecked") ArgumentCaptor<Map<String, Object>> additions = ArgumentCaptor.forClass(Map.class);
         if (skuCount > 50) {

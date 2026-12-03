@@ -267,7 +267,8 @@ class ProductPublishWorkflowServiceTest {
         var ph = new ProductPrintListingProfile("SHOPEE", "PH", "", BigDecimal.valueOf(299),
                 8, "123", "", "", List.of());
         var my = new ProductPrintListingProfile("SHOPEE", "MY", "Malaysia title", new BigDecimal("19.50"),
-                0, "456", "", "", List.of());
+                0, "456", "", "", List.of(new ProductPrintListingProfile.Attribute("555",
+                        List.of(new ProductPrintListingProfile.Value("777", "")))));
         var draft = new ProductCapture("org-a", "user-1", "print-production-test", "fingerprint", "UPLOAD",
                 "urn:heyi:print-upload:hash", null, "photo", ph.title(), "Description",
                 ph.categoryId(), "", "PHP", ph.price(), ph.price(), "{}",
@@ -292,7 +293,9 @@ class ProductPublishWorkflowServiceTest {
         var inserted = ArgumentCaptor.forClass(ProductPublishWorkflow.class);
         verify(workflowMapper).insert(inserted.capture());
         var body = service.request(inserted.getValue());
-        assertEquals("456", body.get("categoryId"));
+        assertFalse(body.containsKey("categoryId"));
+        assertFalse(((Map<?, ?>) body.get("printListingProfile")).containsKey("categoryId"));
+        assertEquals(List.of(), body.get("productAttributes"));
         assertEquals(0, body.get("publishStock"));
         assertEquals(Map.of("black-xl", 0), body.get("skuStocks"));
         assertFalse(body.containsKey("autoConvertPrice"));
@@ -308,6 +311,61 @@ class ProductPublishWorkflowServiceTest {
         when(workflowMapper.findByIdempotency("org-a", "market-offer-replay")).thenReturn(inserted.getValue());
         when(shop.getRegion()).thenReturn("PH");
         assertFalse(service.create(draft.getId(), request, "market-offer-replay", principal).created());
+
+        var legacyRequest = new java.util.LinkedHashMap<>(body);
+        legacyRequest.put("categoryId", "456");
+        legacyRequest.put("productAttributes", List.of(Map.of("attribute_id", 555,
+                "attribute_value_list", List.of(Map.of("value_id", 777, "original_value_name", "")))));
+        legacyRequest.put("printListingProfile", json.readValue(json.writeValueAsString(my), Map.class));
+        String oldFingerprint = org.springframework.test.util.ReflectionTestUtils.invokeMethod(service, "fingerprint",
+                draft.getId(), draft.getVersion(), legacyRequest);
+        var legacy = new ProductPublishWorkflow("org-a", draft.getId(), "user-1", "historical-offer",
+                oldFingerprint, "target-key", "SHOPEE", "shop-1", draft.getVersion(),
+                json.writeValueAsString(legacyRequest), "PUBLISH");
+        when(workflowMapper.findByIdempotency("org-a", "historical-offer")).thenReturn(legacy);
+        assertEquals(legacy.getId(), service.create(draft.getId(), request, "historical-offer", principal).workflow().id());
+    }
+
+    @Test
+    void historicalPrintRequestKeepsItsCategoryAndAttributeIdsOnReplay() {
+        var json = new ObjectMapper();
+        var profile = new ProductPrintListingProfile("TIKTOK_SHOP", "PH", "Summer shirt", BigDecimal.TEN, 0,
+                "456", "", "", List.of(new ProductPrintListingProfile.Attribute("501",
+                        List.of(new ProductPrintListingProfile.Value("777", "")))), "Cotton");
+        var attributes = List.of(Map.of("id", "501", "values", List.of(Map.of("id", "777"))));
+        var old = new java.util.LinkedHashMap<String,Object>();
+        profile.apply(old, json);
+        old.put("printListingProfile", json.readValue(json.writeValueAsString(profile), Map.class));
+        old.put("categoryId", profile.categoryId());
+        old.put("productAttributes", attributes);
+        var replay = new java.util.LinkedHashMap<String,Object>();
+        replay.put("categoryId", "stale-client-category");
+        replay.put("productAttributes", List.of());
+        ProductPrintListingProfile.selected(old, json).applyFrozen(replay, old, json);
+        assertEquals(old, replay);
+    }
+
+    @Test
+    void recommendsFromSiteTitleThenSourceTitleThenSelectedGarments() {
+        var json = new ObjectMapper();
+        var draft = mock(ProductCapture.class);
+        var offer = Map.<String,Object>of("printListingProfile", Map.of("title", "Linen T-shirt"));
+        var unnamed = Map.<String,Object>of("printListingProfile", Map.of("title", ""));
+        when(draft.getRawData()).thenReturn("""
+                {"printSourceTitle":"Women’s off-shoulder top","printListingStyle":{"name":"弹力短袖"}}
+                """);
+        assertEquals("Linen T-shirt", ProductPrintListingProfile.categoryProductName(draft, offer, json));
+        assertEquals("Women’s off-shoulder top", ProductPrintListingProfile.categoryProductName(draft, unnamed, json));
+        when(draft.getRawData()).thenReturn("""
+                {"printCompositions":[{"style":{"name":"弹力短袖","styleCode":"A10"}},
+                {"style":{"name":"弹力短袖"}},{"style":{"name":"A55","styleCode":"A55"}}]}
+                """);
+        assertEquals("弹力短袖", ProductPrintListingProfile.categoryProductName(draft, unnamed, json));
+        when(draft.getRawData()).thenReturn("""
+                {"printListingStyle":{"name":"A10","styleCode":"A10"}}
+                """);
+        when(draft.getTitle()).thenReturn("Butterfly print");
+        assertEquals("", ProductPrintListingProfile.categoryProductName(draft, unnamed, json));
     }
 
     @Test

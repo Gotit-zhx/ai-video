@@ -101,6 +101,17 @@ class TikTokShopOfficialPublishingProviderTest {
         request.put("skuStocks", matrix.stocks(12));
         request.put("printListingProfile", new com.yingdao.aicommerce.product.application.ProductPrintListingProfile(
                 "TIKTOK_SHOP", "PH", capture.getTitle(), new BigDecimal("259.00"), 12, "601302", "", "", List.of()));
+        if (useAiTitle) {
+            request.remove("categoryId");
+            when(client.apiPost(eq("/product/202309/categories/recommend"), eq(connection), eq(Map.of()), anyMap()))
+                    .thenReturn(Map.of("data", Map.of("leaf_category_id", "601302")));
+            when(client.apiGet("/product/202309/categories", "access-token", "shop-cipher",
+                    Map.of("locale", "en-US", "category_version", "v2"))).thenReturn(Map.of("data", Map.of("categories",
+                    List.of(Map.of("id", "600063", "local_name", "Chopsticks", "is_leaf", true, "parent_id", "0",
+                                    "permission_statuses", List.of("AVAILABLE")),
+                            Map.of("id", "601302", "local_name", "Women's T-shirts", "is_leaf", true,
+                                    "parent_id", "0", "permission_statuses", List.of("AVAILABLE"))))));
+        }
         if (skuCount == 60) {
             var profile = json.convertValue(request.get("printListingProfile"),
                     new tools.jackson.core.type.TypeReference<Map<String,Object>>() {});
@@ -110,11 +121,19 @@ class TikTokShopOfficialPublishingProviderTest {
         var boundary = mock(ProductPublishingProvider.ExternalCreateBoundary.class);
 
         var result = provider.publish(capture, "TIKTOK_SHOP", "shop-local", request, boundary);
+        if (useAiTitle) {
+            verify(client).apiPost(eq("/product/202309/categories/recommend"), eq(connection), eq(Map.of()),
+                    org.mockito.ArgumentMatchers.argThat(body -> "Women Printed Short Sleeve Crew Neck Tee".equals(body.get("product_title"))
+                            && "v2".equals(body.get("category_version"))));
+            assertThat(result.providerResponse()).containsEntry("categorySource", "TIKTOK_RECOMMEND_CATEGORY");
+        } else {
+            verify(client, org.mockito.Mockito.never()).apiPost(eq("/product/202309/categories/recommend"), any(), anyMap(), anyMap());
+        }
 
         @SuppressWarnings("unchecked") ArgumentCaptor<Map<String, Object>> created = ArgumentCaptor.forClass(Map.class);
         verify(client, times(1)).apiPost(eq("/product/202309/products"), eq(connection), eq(Map.of()), created.capture());
         verify(boundary, times(1)).enter();
-        assertThat(created.getValue()).containsEntry("save_mode", "LISTING").containsEntry("title",
+        assertThat(created.getValue()).containsEntry("category_id", "601302").containsEntry("save_mode", "LISTING").containsEntry("title",
                 useAiTitle ? "Women Printed Short Sleeve Crew Neck Tee" : capture.getTitle());
         if (skuCount == 60) {
             assertThat(created.getValue()).containsEntry("product_attributes",
@@ -666,12 +685,46 @@ class TikTokShopOfficialPublishingProviderTest {
             var provider = provider(mock(ShopAuthorizationService.class), client, mock(ProductCaptureSkuMapper.class),
                     mock(ProductCaptureImageMapper.class), mock(MarketplaceImageDownloader.class));
             if (List.of("AVAILABLE").equals(parentPermission)) {
-                provider.requireAvailableCrossBorderCategory(connection("CROSS_BORDER", "MY"), "601302", "v2");
+                provider.requireAvailableCategory(connection("CROSS_BORDER", "MY"), "601302", "v2");
             } else {
-                assertThatThrownBy(() -> provider.requireAvailableCrossBorderCategory(connection("CROSS_BORDER", "MY"), "601302", "v2"))
+                assertThatThrownBy(() -> provider.requireAvailableCategory(connection("CROSS_BORDER", "MY"), "601302", "v2"))
                         .hasMessageContaining("发布权限");
             }
         }
+    }
+
+    @Test
+    void recommendationUsesSourceContextAndRequiresAnExplicitLeafFromTikTok() {
+        var client = mock(TikTokShopOfficialClient.class);
+        var provider = provider(mock(ShopAuthorizationService.class), client, mock(ProductCaptureSkuMapper.class),
+                mock(ProductCaptureImageMapper.class), mock(MarketplaceImageDownloader.class));
+        var connection = connection("CROSS_BORDER", "PH");
+        var title = "Women's short sleeve stretch T-shirt";
+        var productType = "Short sleeve cotton tee";
+        when(client.apiVersion()).thenReturn("202309");
+        when(client.apiPost("/product/202309/categories/recommend", connection, Map.of(), Map.of(
+                "product_title", title, "category_version", "v2", "origin_platform_product_type", productType)))
+                .thenReturn(Map.of("data", Map.of("categories", List.of(Map.of("id", "601152")))));
+        assertThatThrownBy(() -> provider.recommendCategory(connection, title, productType, "v2"))
+                .hasMessageContaining("未能根据商品名称匹配官方叶子类目");
+        verify(client).apiPost("/product/202309/categories/recommend", connection, Map.of(), Map.of(
+                "product_title", title, "category_version", "v2", "origin_platform_product_type", productType));
+    }
+
+    @Test
+    void philippinesRecommendationUsesTheActualSourceTitleWhenTheEnteredTitleIsAStyleCode() {
+        var client = mock(TikTokShopOfficialClient.class);
+        var provider = provider(mock(ShopAuthorizationService.class), client, mock(ProductCaptureSkuMapper.class),
+                mock(ProductCaptureImageMapper.class), mock(MarketplaceImageDownloader.class));
+        var connection = connection("CROSS_BORDER", "PH");
+        var source = "Women's short sleeve stretch T-shirt";
+        when(client.apiVersion()).thenReturn("202309");
+        when(client.apiPost("/product/202309/categories/recommend", connection, Map.of(),
+                Map.of("category_version", "v2", "product_title", source)))
+                .thenReturn(Map.of("data", Map.of("leaf_category_id", "601302")));
+        assertThat(provider.recommendCategory(connection, "A10", source, "v2")).isEqualTo("601302");
+        assertThatThrownBy(() -> provider.recommendCategory(connection, "A10", "", "v2"))
+                .hasMessageContaining("完整商品标题");
     }
 
     private TikTokShopOfficialPublishingProvider provider(

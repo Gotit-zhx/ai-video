@@ -47,7 +47,7 @@ public final class TikTokProductAttributeResolver {
                     {"polyester", "poliester", "聚酯纤维", "涤纶"}, {"cotton", "kapas", "棉"},
                     {"nylon", "nilon", "尼龙", "锦纶"}, {"linen", "亚麻"}, {"silk", "sutera", "真丝"}})),
             Map.entry("neckline", aliases(new String[][] {
-                    {"crew neck", "crewneck", "leher krew", "圆领"}, {"v neck", "v-neck", "领v"}})),
+                    {"crew neck", "crewneck", "round neck", "leher krew", "圆领"}, {"v neck", "v-neck", "领v"}})),
             Map.entry("sleevelength", aliases(new String[][] {
                     {"short sleeve", "short sleeves", "lengan pendek", "短袖"},
                     {"long sleeve", "long sleeves", "lengan panjang", "长袖"},
@@ -165,13 +165,13 @@ public final class TikTokProductAttributeResolver {
             if (!material.isEmpty()) configured.putIfAbsent("material", material);
             var fixed = ListingFixedAttributes.match("TikTok Shop", configured, properties.values(),
                     TikTokProductAttributeResolver::name,
-                    (property, key) -> fixedOptionIds(key, property, configured.get(key), chineseLabels).size() == 1);
+                    (property, key) -> !fixedValues(key, property, configured.get(key), chineseLabels, false).isEmpty());
             fixed.forEach((key, property) -> {
                 String entered = configured.get(key);
-                var value = fixedValue(key, property, entered, chineseLabels);
-                if (value == null) throw conflict("TikTok Shop 目标类目不接受模板" + ListingFixedAttributes.label(key)
+                var values = fixedValues(key, property, entered, chineseLabels, true);
+                if (values.isEmpty()) throw conflict("TikTok Shop 目标类目不接受模板" + ListingFixedAttributes.label(key)
                         + "「" + entered + "」，请在模板中修改");
-                resolved.put(text(property.get("id")), List.of(value));
+                resolved.put(text(property.get("id")), values);
             });
         } else if (!material.isEmpty()) {
             var materialProperties = properties.values().stream().filter(p -> "material".equals(propertyName(name(p)))).toList();
@@ -245,12 +245,60 @@ public final class TikTokProductAttributeResolver {
         return ids;
     }
 
-    private Map<String,Object> fixedValue(String key, Map<String,Object> property, String entered,
-                                          Map<String,Map<String,String>> chineseLabels) {
-        var ids = fixedOptionIds(key, property, entered, chineseLabels);
-        if (ids.size() == 1) return Map.of("id", ids.iterator().next());
-        if (!ids.isEmpty()) return null;
-        return matchName(property, "material".equals(key) ? ListingMaterialNames.english(entered) : entered);
+    private List<Map<String,Object>> fixedValues(String key, Map<String,Object> property, String entered,
+                                                  Map<String,Map<String,String>> chineseLabels, boolean allowCustom) {
+        var whole = fixedOptionIds(key, property, entered, chineseLabels);
+        if (!whole.isEmpty()) return whole.size() == 1 ? List.of(Map.of("id", whole.iterator().next())) : List.of();
+
+        String[] parts = entered.split("[,，、;；/／|｜]", -1);
+        boolean multiple = flag(property.get("is_multiple_selection"));
+        if (!multiple && parts.length > 1) return List.of();
+        var result = new LinkedHashSet<Map<String,Object>>();
+        for (String part : parts) {
+            var split = fixedOptionSequence(key, property, part.strip(), chineseLabels);
+            if (!split.values().isEmpty()) {
+                if (!multiple && split.values().size() > 1) return List.of();
+                result.addAll(split.values());
+            } else {
+                if (parts.length > 1 || split.recognized() || !allowCustom) return List.of();
+                var custom = matchName(property, "material".equals(key) ? ListingMaterialNames.english(entered) : entered);
+                return custom == null ? List.of() : List.of(custom);
+            }
+        }
+        return List.copyOf(result);
+    }
+
+    private record OptionSequence(List<Map<String,Object>> values, boolean recognized) {}
+
+    /** A space can separate choices or be part of a choice. Accept exactly one complete interpretation. */
+    private OptionSequence fixedOptionSequence(String key, Map<String,Object> property, String part,
+                                               Map<String,Map<String,String>> chineseLabels) {
+        var whole = fixedOptionIds(key, property, part, chineseLabels);
+        if (!whole.isEmpty()) return new OptionSequence(whole.size() == 1
+                ? List.of(Map.of("id", whole.iterator().next())) : List.of(), true);
+        var words = part.split("[\\s\\p{Z}]+");
+        int[] paths = new int[words.length + 1], next = new int[words.length];
+        String[] option = new String[words.length];
+        paths[words.length] = 1;
+        boolean recognized = false;
+        for (int start = words.length - 1; start >= 0; start--) {
+            var phrase = new java.util.StringJoiner(" ");
+            for (int end = start + 1; end <= words.length; end++) {
+                phrase.add(words[end - 1]);
+                var ids = fixedOptionIds(key, property, phrase.toString(), chineseLabels);
+                if (ids.isEmpty()) continue;
+                recognized = true;
+                if (paths[end] == 0) continue;
+                paths[start] = Math.min(2, paths[start] + ids.size() * paths[end]);
+                next[start] = end;
+                option[start] = ids.iterator().next();
+            }
+        }
+        var values = new ArrayList<Map<String,Object>>();
+        if (paths[0] == 1) {
+            for (int i = 0; i < words.length; i = next[i]) values.add(Map.of("id", option[i]));
+        }
+        return new OptionSequence(values, recognized);
     }
 
     private List<Map<String,Object>> missingRequired(Map<String,Map<String,Object>> properties,

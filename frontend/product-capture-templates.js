@@ -51,7 +51,7 @@
         id: v.id, name: v.name, imageId: v.imageId, styleCode: v.styleCode,
         colors: v.colors.map(c => ({id: c.id, name: c.name, hex: c.hex, colorCode: c.colorCode, sizes: c.sizes})),
         sizes: v.sizes || [], styleMasterSizes: v.styleMasterSizes,
-        listingProfiles: (v.listingProfiles || []).map(profile => ({...profile,
+        listingProfiles: (v.listingProfiles || []).map(({categoryId, ...profile}) => ({...profile,
           attributes: (profile.attributes || []).filter(attribute => attribute.id && attribute.values?.some(value => value.id || value.name))
         }))
       }))
@@ -729,16 +729,9 @@
       const heading = el('h4', 'listing-profile-title', markets[profile.region]);
       const priceLabel = profileField('售价 · ' + currencies[profile.region],
         inputFor(profile, 'price', {type:'number', min:'0.01', step:'0.01', inputMode:'decimal'}));
-      const category = inputFor(profile, 'categoryId', {maxLength:19, inputMode:'numeric'});
-      const categories = el('select');
-      categories.hidden = true;
-      categories.setAttribute('aria-label', '选择官方类目');
-      const loadCategories = el('button', 'text-button', '读取官方类目');
-      loadCategories.type = 'button';
       const notice = el('p', 'listing-note');
       notice.setAttribute('role', 'status');
       notice.hidden = true;
-      function setNotice(text) { notice.textContent = text; notice.hidden = !text; }
       region.onchange = () => {
         if (legacy) {
           selectedListingSites.set(platform, configured.find(item => item.region === region.value));
@@ -749,46 +742,16 @@
         profile.region = region.value;
         heading.textContent = markets[profile.region];
         priceLabel.firstChild.textContent = '售价 · ' + currencies[profile.region];
-        categories.hidden = true;
-        setNotice('请核对该站点的售价、类目和品牌。');
+        notice.textContent = '请核对该站点的售价和品牌。';
+        notice.hidden = false;
         changed();
       };
-      categories.onchange = () => {
-        if (categories.value) { category.value = profile.categoryId = categories.value; changed(); }
-      };
-      loadCategories.onclick = async () => {
-        const savedTarget = profile.platform + ':' + profile.region;
-        const currentTarget = () => panel.isConnected && savedTarget === profile.platform + ':' + profile.region;
-        loadCategories.dataset.loading = 'true';
-        lockControls();
-        setNotice('正在读取官方类目…');
-        try {
-          await loadMarketplaceShops({silent:true});
-          if (!currentTarget()) return;
-          const shop = crossPlatformPublishShops().find(shop => normalizedMarketplacePlatform(shop.platform) === profile.platform
-            && String(shop.region || '').toUpperCase() === profile.region);
-          if (!shop) throw Error('当前站点没有已授权店铺。可填写官方类目编号。');
-          const options = await request(`/api/v1/shops/${encodeURIComponent(shop.id)}/publish-options`);
-          if (!currentTarget()) return;
-          const rows = profile.platform === 'SHOPEE' ? options.categories?.category_list : options.categories?.categories;
-          const leaves = destinationCategoryLeaves(rows || [], profile.platform);
-          categories.replaceChildren(new Option('选择官方类目', ''));
-          for (const leaf of leaves) categories.add(new Option(leaf.label, leaf.id));
-          if (!leaves.length) throw Error('该店铺没有返回可选类目。');
-          categories.value = leaves.some(leaf => leaf.id === profile.categoryId) ? profile.categoryId : '';
-          categories.hidden = false;
-          setNotice('');
-        } catch(error) { if (currentTarget()) setNotice(error.message); }
-        finally { delete loadCategories.dataset.loading; lockControls(); }
-      };
       const title = profileField('商品标题', inputFor(profile, 'title', {maxLength:255, placeholder:'留空时由 AI 生成'}));
-      const categoryRow = el('div', 'listing-category');
-      categoryRow.append(profileField('官方类目编号', category), loadCategories, categories, notice);
       grid.append(regionField, title, priceLabel,
         profileField('每个 SKU 的库存', inputFor(profile, 'stock', {type:'number', min:'0', max:'99999', step:'1'})),
-        categoryRow, profileField('品牌编号（留空为无品牌）', inputFor(profile, 'brandId', {maxLength:19, inputMode:'numeric'})),
+        profileField('品牌编号（留空为无品牌）', inputFor(profile, 'brandId', {maxLength:19, inputMode:'numeric'})),
         profileField('品牌名称', inputFor(profile, 'brandName', {maxLength:128})));
-      panel.append(heading, grid);
+      panel.append(heading, grid, notice);
       container.append(panel);
     }
     drawFixedAttributes();
