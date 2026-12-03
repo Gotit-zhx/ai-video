@@ -23,6 +23,9 @@ final class FinanceSyncClaims {
               CASE WHEN st.channel='ORDER_REPAIR' OR
                 (st.channel='SHOPEE_WALLET' AND JSON_EXTRACT(st.checkpoint_json,'$.backfill')=TRUE)
                 THEN 1 ELSE %s END history_rank,
+              CASE WHEN st.channel='SHOPEE_WALLET'
+                       AND st.priority_requested_at>=UTC_TIMESTAMP(6)-INTERVAL 30 MINUTE
+                   THEN 0 ELSE 1 END wallet_priority,
               st.priority_requested_at,
               CASE WHEN JSON_EXTRACT(st.checkpoint_json,'$.missingSettlementPass')=TRUE THEN 0 ELSE 1 END recovery_rank,
               TIMESTAMPADD(SECOND,CASE WHEN st.channel='ORDER_LIVE' THEN -30 ELSE 0 END,st.next_at) due_at
@@ -38,11 +41,11 @@ final class FinanceSyncClaims {
             )
             , candidates AS (
               SELECT eligible.*,ROW_NUMBER() OVER (PARTITION BY platform ORDER BY
-                history_rank,priority_requested_at IS NULL,priority_requested_at,recovery_rank,due_at,shop_id,channel) platform_rank
-              FROM eligible
+                wallet_priority,history_rank,priority_requested_at IS NULL,priority_requested_at,recovery_rank,due_at,shop_id,channel) platform_rank
+              FROM eligible WHERE ? OR history_rank=0
             )
-            SELECT organization_id,user_id,shop_id,channel,platform FROM candidates WHERE platform_rank<=32 AND (? OR history_rank=0)
-            ORDER BY history_rank,priority_requested_at IS NULL,priority_requested_at,recovery_rank,due_at,shop_id,channel
+            SELECT organization_id,user_id,shop_id,channel,platform FROM candidates WHERE platform_rank<=32
+            ORDER BY wallet_priority,history_rank,priority_requested_at IS NULL,priority_requested_at,recovery_rank,due_at,shop_id,channel
             """.formatted(FinanceSyncRange.historicalRank("st.checkpoint_json","f.timezone",true)),historyAllowed);
         if(due.isEmpty())return null;
         var tx=new TransactionTemplate(new DataSourceTransactionManager(Objects.requireNonNull(db.getDataSource())));

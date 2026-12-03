@@ -98,6 +98,31 @@ class FinanceShopeeWalletIntegrationTest {
         assertEquals(0, number(summary(15).get("payments")));
     }
 
+    @Test void walletPriorityMovesHistoricalPagesAheadWhenHistoryIsAllowed() {
+        fixture.db.update("UPDATE finance_sync_states SET next_at=DATE_ADD(UTC_TIMESTAMP(6),INTERVAL 1 DAY)");
+        fixture.db.update("""
+            UPDATE finance_sync_states SET next_at=UTC_TIMESTAMP(6),
+              priority_requested_at=UTC_TIMESTAMP(6),checkpoint_json=JSON_OBJECT('backfill',TRUE)
+            WHERE shop_id=? AND channel='SHOPEE_WALLET'
+            """,shop);
+        fixture.db.update("""
+            UPDATE finance_sync_states SET next_at=UTC_TIMESTAMP(6) WHERE shop_id=? AND channel='ORDER_LIVE'
+            """,shop);
+        var claims = new FinanceSyncClaims(fixture.repo);
+        try (var recent = claims.claim(false)) {
+            assertNotNull(recent);
+            assertEquals("ORDER_LIVE",recent.row().get("channel"));
+        }
+        fixture.db.update("""
+            UPDATE finance_sync_states SET lease_token=NULL,lease_until=NULL
+            WHERE shop_id=? AND channel='ORDER_LIVE'
+            """,shop);
+        try (var urged = claims.claim(true)) {
+            assertNotNull(urged);
+            assertEquals("SHOPEE_WALLET",urged.row().get("channel"));
+        }
+    }
+
     private void claim(Instant now) {
         fixture.db.update("""
             UPDATE finance_sync_states SET lease_token='wallet-test',lease_until=DATE_ADD(UTC_TIMESTAMP(6),INTERVAL 1 HOUR)
