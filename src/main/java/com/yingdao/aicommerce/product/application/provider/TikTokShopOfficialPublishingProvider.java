@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.yingdao.aicommerce.common.exception.BusinessException;
 import com.yingdao.aicommerce.product.application.ProductMainImageAssets;
 import com.yingdao.aicommerce.product.application.ProductPrintProductionService;
+import com.yingdao.aicommerce.product.application.ProductPrintListingProfile;
 import com.yingdao.aicommerce.product.domain.ProductCapture;
 import com.yingdao.aicommerce.product.domain.ProductCaptureImage;
 import com.yingdao.aicommerce.product.domain.ProductCaptureSku;
@@ -125,7 +126,7 @@ public class TikTokShopOfficialPublishingProvider implements ProductPublishingPr
             images = styleGallery;
             if (hasPrintColorImages) skus = mainImageAssets.assignPrintColorImages(skus, styleGallery);
         }
-        skus = com.yingdao.aicommerce.product.application.ProductPrintListingProfile.applyOffer(skus, request, objectMapper);
+        skus = ProductPrintListingProfile.applyOffer(skus, request, objectMapper);
         rejectDryRunImages(images);
         int stock = requiredStock(request);
         String categoryId = requiredText(request, "categoryId",
@@ -156,10 +157,11 @@ public class TikTokShopOfficialPublishingProvider implements ProductPublishingPr
         if ("LOCAL_REPLICATION".equals(listingCapability.listingMethod())) {
             requireAvailableCrossBorderCategory(connection, categoryId, categoryVersion);
         }
-        boolean templateOffer = com.yingdao.aicommerce.product.application.ProductPrintListingProfile.templateOffer(request);
+        boolean templateOffer = ProductPrintListingProfile.templateOffer(request);
         List<Map<String, Object>> productAttributes = attributeResolver.resolve(connection, capture,
                 categoryId, categoryVersion, request.get("productAttributes"), referenceImages,
-                templateOffer ? listingAttributeVision : null, com.yingdao.aicommerce.product.application.ProductPrintListingProfile.material(request));
+                templateOffer ? listingAttributeVision : null, ProductPrintListingProfile.material(request),
+                ProductPrintListingProfile.hasFixedAttributes(request) ? ProductPrintListingProfile.fixedAttributes(request) : null);
         String publishTitle = templateOffer && capture.getTitle().isBlank()
                 ? listingTitles.generatePrintTitle(capture, referenceImages, "TIKTOK_SHOP") : capture.getTitle();
         Map<String, Object> categoryRules = client.apiGet(

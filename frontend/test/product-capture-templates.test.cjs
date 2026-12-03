@@ -51,7 +51,7 @@ async function workspace(t, store, canEdit = true) {
   const tiktok = get('#ct-listing-tab-tiktok');
   const panel = tab => document.getElementById(tab.getAttribute('aria-controls'));
   const title = tab => panel(tab).querySelector('input[maxlength="255"]');
-  const material = tab => [...panel(tab).querySelectorAll('label')].find(label => label.textContent === '材质')?.control;
+  const attribute = key => get('#ct-attribute-' + key);
   const region = tab => panel(tab).querySelector('.ct-listing-region');
   const visible = () => [...root.querySelectorAll('[role="tabpanel"]:not([hidden])')];
   const input = (node, value) => {
@@ -64,7 +64,7 @@ async function workspace(t, store, canEdit = true) {
     select.value = value;
     select.dispatchEvent(new window.Event('change', { bubbles: true }));
   };
-  return { document, writes, get, shopee, tiktok, panel, title, material, region, visible, input, key, chooseRegion };
+  return { document, writes, get, shopee, tiktok, panel, title, attribute, region, visible, input, key, chooseRegion };
 }
 
 test('capture template shows one platform and saves both platforms together after switching', async t => {
@@ -116,45 +116,92 @@ test('the station picker configures one site per platform and edits the existing
   h.chooseRegion(h.tiktok, 'MY');
   assert.equal(h.document.activeElement, h.title(h.tiktok));
   h.input(h.title(h.tiktok), 'New TikTok shirt');
-  assert.equal(h.material(h.tiktok).value, '');
-  h.input(h.material(h.tiktok), 'Cotton');
   h.chooseRegion(h.tiktok, 'TH');
   assert.equal(h.panel(h.tiktok).querySelectorAll('.ct-listing-profile').length, 1);
   h.get('#ct-save').click();
   await new Promise(setImmediate);
   assert.deepEqual(h.writes[0].variants[0].listingProfiles.map(({ platform, region, title }) => [platform, region, title]),
     [['SHOPEE', 'PH', 'Shopee shirt'], ['TIKTOK_SHOP', 'TH', 'New TikTok shirt']]);
-  assert.equal(h.writes[0].variants[0].listingProfiles[1].material, 'Cotton');
 
   assert.doesNotMatch(h.panel(h.tiktok).textContent, /删除此站点/);
 });
 
-test('material is editable in listing details, independent for each platform and site, and survives reload', async t => {
-  const store = {template: storedTemplate()};
-  const profiles = store.template.variants[0].listingProfiles;
-  profiles[1].material = 'Linen';
-  profiles.push({...profiles[1], region:'TH', material:'Silk'});
+test('all fixed attributes are shared by every style and platform and survive reload', async t => {
+  const template = storedTemplate();
+  const second = structuredClone(template.variants[0]);
+  Object.assign(second, {id:'crew', name:'Crew neck', styleCode:'B02', listingProfiles:[]});
+  template.variants.push(second);
+  const store = {template};
   const h = await workspace(t, store);
-  assert.ok(h.material(h.shopee), 'listing details must expose the material field');
-  assert.equal(h.material(h.shopee).closest('.ct-listing-section'), h.get('.ct-listing-section'));
-  assert.equal(h.material(h.shopee).closest('details'), null);
-  assert.equal(h.material(h.shopee).value, '');
-  h.input(h.material(h.shopee), '混纺');
+  const values = {
+    material:'混纺', fit:'宽松', pattern:'纯色', sleeveType:'常规袖', style:'休闲', neckline:'圆领',
+    sizeType:'常规', careInstructions:'手洗', season:'夏季', quantityPerPack:'1', garmentLength:'常规',
+    occasion:'日常', sleeveLength:'短袖', design:'荷叶边', design2:'水钻'
+  };
+  const shared = h.get('#ct-fixed-attributes');
+  assert.equal(shared.closest('.ct-listing-section'), h.get('.ct-listing-section'));
+  assert.equal(shared.closest('details,[role=tabpanel]'), null);
+  assert.equal(shared.querySelectorAll('input').length, Object.keys(values).length);
+  assert.equal(h.attribute('design').labels[0].textContent, '设计（款式）');
+  assert.equal(h.attribute('design2').labels[0].textContent, '设计（装饰）');
+  for (const [key, value] of Object.entries(values)) {
+    assert.equal(h.attribute(key).value, '');
+    h.input(h.attribute(key), value);
+  }
   h.tiktok.click();
-  assert.equal(h.material(h.tiktok).value, 'Linen');
-  h.chooseRegion(h.tiktok, 'TH');
-  assert.equal(h.material(h.tiktok).value, 'Silk');
-  h.input(h.material(h.tiktok), 'Cotton');
-  h.shopee.click();
-  assert.equal(h.material(h.shopee).value, '混纺');
+  h.get('#ct-select-style').value = 'crew';
+  h.get('#ct-select-style').dispatchEvent(new h.document.defaultView.Event('change'));
+  assert.equal(h.get('#ct-variant-name').value,'Crew neck');
+  assert.equal(h.attribute('neckline').value,'圆领');
+  h.input(h.attribute('style'), '运动');
+  values.style = '运动';
   h.get('#ct-save').click();
   await new Promise(setImmediate);
-  assert.deepEqual(h.writes[0].variants[0].listingProfiles.map(profile => profile.material), ['混纺','Linen','Cotton']);
+  assert.deepEqual(h.writes.at(-1).fixedAttributes, values);
+  assert.ok(h.writes.at(-1).variants.every(style => !('fixedAttributes' in style)));
+  const reopened = await workspace(t, store, false);
+  for (const [key, value] of Object.entries(values)) {
+    assert.equal(reopened.attribute(key).value, value);
+    assert.equal(reopened.attribute(key).disabled, true);
+  }
+});
+
+test('legacy station materials remain untouched until the shared material is set or explicitly cleared', async t => {
+  const store = {template:storedTemplate()};
+  const profiles = store.template.variants[0].listingProfiles;
+  profiles[0].material = 'Linen';
+  profiles[1].material = 'Cotton';
+  const h = await workspace(t, store);
+  assert.equal(h.attribute('material').value, '');
+  assert.match(h.get('#ct-material-note').textContent, /原站点材质不同/);
+  h.input(h.attribute('pattern'), '条纹');
+  h.get('#ct-save').click();
+  await new Promise(setImmediate);
+  assert.deepEqual(h.writes.at(-1).fixedAttributes, {pattern:'条纹'});
+  assert.deepEqual(h.writes.at(-1).variants[0].listingProfiles.map(profile => profile.material), ['Linen','Cotton']);
+  h.input(h.attribute('material'), '混纺');
+  assert.equal(h.get('#ct-material-note'), null);
+  h.get('#ct-save').click();
+  await new Promise(setImmediate);
   const reopened = await workspace(t, store);
-  assert.equal(reopened.material(reopened.shopee).value, '混纺');
-  reopened.tiktok.click();
-  reopened.chooseRegion(reopened.tiktok, 'TH');
-  assert.equal(reopened.material(reopened.tiktok).value, 'Cotton');
+  assert.equal(reopened.attribute('material').value, '混纺');
+  reopened.input(reopened.attribute('material'), '');
+  reopened.get('#ct-save').click();
+  await new Promise(setImmediate);
+  assert.deepEqual(reopened.writes[0].fixedAttributes, {pattern:'条纹', material:''});
+  assert.deepEqual(reopened.writes[0].variants[0].listingProfiles.map(profile => profile.material), ['','']);
+});
+
+test('matching legacy materials are shown without writing a shared value on unrelated edits', async t => {
+  const store = {template:storedTemplate()};
+  for (const profile of store.template.variants[0].listingProfiles) profile.material='Cotton';
+  const h = await workspace(t, store);
+  assert.equal(h.attribute('material').value,'Cotton');
+  h.input(h.attribute('neckline'), '圆领');
+  h.get('#ct-save').click();
+  await new Promise(setImmediate);
+  assert.deepEqual(h.writes[0].fixedAttributes,{neckline:'圆领'});
+  assert.deepEqual(h.writes[0].variants[0].listingProfiles.map(profile => profile.material),['Cotton','Cotton']);
 });
 
 test('listing profiles hide attribute editing and preserve existing attributes on save', async t => {

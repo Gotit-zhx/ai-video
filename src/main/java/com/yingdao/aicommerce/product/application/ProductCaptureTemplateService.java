@@ -39,7 +39,12 @@ public class ProductCaptureTemplateService {
                        BigDecimal shoulderCm, BigDecimal sleeveCm) {}
     public record Variant(String id, String name, String imageId, List<Color> colors, String styleCode,
                           @JsonInclude(JsonInclude.Include.NON_EMPTY) List<Size> sizes,
-                          @JsonInclude(JsonInclude.Include.NON_EMPTY) List<ProductPrintListingProfile> listingProfiles) {
+                          @JsonInclude(JsonInclude.Include.NON_EMPTY) List<ProductPrintListingProfile> listingProfiles,
+                          @JsonInclude(JsonInclude.Include.NON_EMPTY) Map<String, String> fixedAttributes) {
+        public Variant(String id, String name, String imageId, List<Color> colors, String styleCode,
+                       List<Size> sizes, List<ProductPrintListingProfile> listingProfiles) {
+            this(id, name, imageId, colors, styleCode, sizes, listingProfiles, null);
+        }
         public Variant(String id, String name, String imageId, List<Color> colors, String styleCode, List<Size> sizes) {
             this(id, name, imageId, colors, styleCode, sizes, null);
         }
@@ -48,7 +53,11 @@ public class ProductCaptureTemplateService {
         }
     }
     public record Save(long version, String name, String description, List<Variant> variants, boolean draft,
-                       List<String> removedVariantIds) {
+                       List<String> removedVariantIds, Map<String, String> fixedAttributes) {
+        public Save(long version, String name, String description, List<Variant> variants, boolean draft,
+                    List<String> removedVariantIds) {
+            this(version, name, description, variants, draft, removedVariantIds, null);
+        }
         public Save(long version, String name, String description, List<Variant> variants, boolean draft) {
             this(version, name, description, variants, draft, List.of());
         }
@@ -66,7 +75,12 @@ public class ProductCaptureTemplateService {
             this(id, name, imageId, image, filename, colors, styleCode, sizes, List.of());
         }
     }
-    public record View(String id, long version, String name, String description, List<VariantView> variants, boolean draft) {}
+    public record View(String id, long version, String name, String description, List<VariantView> variants,
+                       boolean draft, Map<String, String> fixedAttributes) {
+        public View(String id, long version, String name, String description, List<VariantView> variants, boolean draft) {
+            this(id, version, name, description, variants, draft, Map.of());
+        }
+    }
     public record Page(List<View> items, long total, int offset, int limit) {}
 
     public ProductCaptureTemplateService(JdbcTemplate db, CommerceImageArchive archive, ObjectMapper json) {
@@ -175,7 +189,14 @@ public class ProductCaptureTemplateService {
             if (stored.stream().anyMatch(v -> !retained.contains(v.id()) && !removed.contains(v.id())))
                 throw fail(HttpStatus.CONFLICT, "模板包含其他版型，请刷新页面后再保存");
         }
-        if (input.variants().stream().noneMatch(ProductCaptureTemplateService::hasUnspecifiedFields)) return input;
+        var fixed = input.fixedAttributes();
+        var previousFixed = stored.isEmpty() ? null : stored.getFirst().fixedAttributes();
+        if (fixed == null) {
+            fixed = previousFixed;
+        } else if (!fixed.containsKey("material") && previousFixed != null && previousFixed.containsKey("material")) {
+            fixed = new HashMap<>(fixed);
+            fixed.put("material", previousFixed.get("material"));
+        }
         var byId = new HashMap<String, Variant>();
         stored.forEach(v -> byId.put(v.id(), v));
         var merged = input.variants().stream().map(v -> {
@@ -183,7 +204,7 @@ public class ProductCaptureTemplateService {
             Variant previous = byId.get(v.id());
             return previous == null ? v : preserveVariantFields(v, previous);
         }).toList();
-        return new Save(input.version(), input.name(), input.description(), merged, input.draft());
+        return new Save(input.version(), input.name(), input.description(), merged, input.draft(), input.removedVariantIds(), fixed);
     }
 
     private static boolean hasUnspecifiedFields(Variant v) {
@@ -255,6 +276,7 @@ public class ProductCaptureTemplateService {
         String description = text(input.description(), 160, false, "模板说明");
         if (input.variants() == null || input.variants().isEmpty() || input.variants().size() > 30)
             throw bad("每个模板支持 1 至 30 个版型");
+        var fixed = ProductPrintListingProfile.normalizeFixedAttributes(input.fixedAttributes());
         Set<String> variantIds = new HashSet<>(), styleCodes = new HashSet<>(), styleNames = new HashSet<>();
         List<Variant> variants = new ArrayList<>();
         for (Variant v : input.variants()) {
@@ -285,12 +307,15 @@ public class ProductCaptureTemplateService {
                         c.sizes() == null ? null : normalizeSizes(c.sizes(), required)));
             }
             var profiles = ProductPrintListingProfile.normalize(v.listingProfiles());
+            if (fixed.containsKey("material"))
+                profiles = profiles.stream().map(profile -> profile.withMaterial("")).toList();
             if (!variants.isEmpty() && !profiles.isEmpty() && !profiles.equals(variants.getFirst().listingProfiles()))
                 throw bad("同一模板的版型共用上架资料，请在模板顶部填写");
             variants.add(new Variant(v.id(), variantName, imageId.isEmpty() ? null : imageId, List.copyOf(colors), styleCode,
-                    normalizeSizes(v.sizes(), required), variants.isEmpty() ? profiles : List.of()));
+                    normalizeSizes(v.sizes(), required), variants.isEmpty() ? profiles : List.of(),
+                    variants.isEmpty() ? fixed : null));
         }
-        return new Save(input.version(), name, description, List.copyOf(variants), input.draft());
+        return new Save(input.version(), name, description, List.copyOf(variants), input.draft(), input.removedVariantIds(), fixed);
     }
     static List<Size> normalizeSizes(List<Size> sizes, boolean required) {
         if (sizes == null || sizes.isEmpty()) return List.of();
@@ -338,7 +363,8 @@ public class ProductCaptureTemplateService {
         }).toList();
         return new View((String) row.get("id"), ((Number) row.get("version")).longValue(),
                 draft == null ? (String) row.get("name") : draft.name(),
-                draft == null ? (String) row.get("description") : draft.description(), result, draft != null);
+                draft == null ? (String) row.get("description") : draft.description(), result, draft != null,
+                variants.isEmpty() || variants.getFirst().fixedAttributes() == null ? Map.of() : variants.getFirst().fixedAttributes());
     }
     private Image imageView(Map<String, Object> row) {
         String id = (String) row.get("id");

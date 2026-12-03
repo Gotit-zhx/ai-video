@@ -120,6 +120,39 @@ class ProductCaptureTemplateMySqlTest {
         assertTrue(material == null || material.isEmpty());
     }
 
+    @Test void sharedAttributesSurviveDraftsOldEditorsAndRemovalOfTheFirstStyle() {
+        String id = UUID.randomUUID().toString();
+        String image = upload();
+        var original = value(0, "上衣", image).variants().getFirst();
+        var legacyOffer = new ProductPrintListingProfile("TIKTOK_SHOP", "PH", "", null, null, "", "", "", List.of(), "棉");
+        var first = new ProductCaptureTemplateService.Variant(original.id(), "圆领", image, original.colors(), "A01",
+                List.of(), List.of(legacyOffer));
+        var second = new ProductCaptureTemplateService.Variant(UUID.randomUUID().toString(), "斜肩", image, original.colors(), "A02");
+        var both = List.of(first, second);
+        var originalFacts = Map.of("neckline", "Crew neck", "design", "Applique", "design2", "Embroidered");
+        var saved = service.save(id, new ProductCaptureTemplateService.Save(0,"上衣","",both,false,List.of(),originalFacts), owner);
+        assertEquals(originalFacts, service.requirePrintBase(id,owner).fixedAttributes());
+        assertEquals("棉", saved.variants().getFirst().listingProfiles().getFirst().material());
+
+        var newFacts = Map.of("neckline", "V neck", "material","混纺");
+        var editable = service.save(id, new ProductCaptureTemplateService.Save(saved.version(),"上衣","",both,true,List.of(),newFacts),owner);
+        assertEquals(newFacts, service.get(id,owner).fixedAttributes());
+        assertEquals(originalFacts, service.requirePrintBase(id,owner).fixedAttributes());
+        // A pre-upgrade editor sends stale site material and no top-level facts.
+        var promoted = service.save(id, new ProductCaptureTemplateService.Save(editable.version(),"上衣","",both),owner);
+        assertEquals(newFacts, promoted.fixedAttributes());
+        assertTrue(java.util.Objects.toString(promoted.variants().getFirst().listingProfiles().getFirst().material(), "").isEmpty());
+
+        var removed = service.save(id, new ProductCaptureTemplateService.Save(promoted.version(), "上衣","", List.of(second),
+                false, List.of(first.id()), Map.of("design","Plain")),owner);
+        assertEquals(Map.of("material","混纺","design","Plain"), removed.fixedAttributes());
+        var clear = new ProductCaptureTemplateService.Save(removed.version(), "上衣","", List.of(second), false,
+                List.of(), Map.of("material",""));
+        var result = service.save(id, clear, owner);
+        assertEquals(Map.of("material",""), service.requirePrintBase(id,owner).fixedAttributes());
+        assertEquals(result.version(),service.save(id, clear, owner).version());
+    }
+
     @Test void savesIndependentColorSizesAndPreservesThemOnOlderClientWrites() {
         String id = UUID.randomUUID().toString();
         String image = upload();

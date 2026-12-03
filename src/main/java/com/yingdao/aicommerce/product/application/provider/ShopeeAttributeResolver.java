@@ -3,6 +3,7 @@ package com.yingdao.aicommerce.product.application.provider;
 import com.yingdao.aicommerce.common.exception.BusinessException;
 import com.yingdao.aicommerce.product.domain.*;
 import com.yingdao.aicommerce.product.application.CommerceImageArchive;
+import com.yingdao.aicommerce.product.application.ProductPrintListingProfile;
 import com.yingdao.aicommerce.saas.application.ModelConfigService;
 import com.yingdao.aicommerce.shop.application.MarketplaceAccess;
 import com.yingdao.aicommerce.shop.infrastructure.*;
@@ -50,12 +51,16 @@ public class ShopeeAttributeResolver {
         if(definitions==null)throw bad("Shopee 未返回目标类目属性");
         Object supplied=request.get("productAttributes");
         if(!(supplied instanceof List<?> l)||l.isEmpty())if(request.get("shopeePayload") instanceof Map<?,?> p)supplied=p.get("attribute_list");
-        boolean templateOffer = com.yingdao.aicommerce.product.application.ProductPrintListingProfile.templateOffer(request);
+        boolean templateOffer = ProductPrintListingProfile.templateOffer(request);
         List<?> current = supplied instanceof List<?> list ? list : List.of();
+        if (ProductPrintListingProfile.hasFixedAttributes(request)) {
+            return ShopeeFixedAttributes.resolve(definitions, current, request,
+                    (resolved, missing) -> inferMissing(capture, images, "SHOPEE:" + categoryId, Map.of(), resolved, missing));
+        }
         Map<String,Object> normalized = templateOffer ? Map.of() : normalized(capture);
         if (templateOffer) {
             current = ShopeeMaterialDefaults.fromTemplate(current, definitions,
-                    com.yingdao.aicommerce.product.application.ProductPrintListingProfile.material(request));
+                    ProductPrintListingProfile.material(request));
         } else {
             current = ShopeeMaterialDefaults.resolve(current, definitions);
             current = ShopeeAttributeFacts.resolve(current, definitions, normalized, capture.getTitle());

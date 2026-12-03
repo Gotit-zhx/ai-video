@@ -75,8 +75,11 @@ class TikTokShopOfficialPublishingProviderTest {
         when(downloader.downloadProductImage(anyString(), any(ProductCaptureImage.class))).thenReturn(
                 new MarketplaceImageDownloader.ImageBinary(new byte[]{1, 2, 3}, "image/png", ".png"));
         when(client.apiVersion()).thenReturn("202309");
+        var neckDefinition = Map.of("id", "neck-id", "type", "PRODUCT_PROPERTY", "name", "Neckline",
+                "values", List.of(Map.of("id", "crew-id", "name", "Crew Neck")));
         when(client.apiGet(eq("/product/202309/categories/601302/attributes"), eq("access-token"),
-                eq("shop-cipher"), anyMap())).thenReturn(Map.of("data", Map.of("attributes", List.of())));
+                eq("shop-cipher"), anyMap())).thenReturn(Map.of("data", Map.of(
+                        "attributes", skuCount == 60 ? List.of(neckDefinition) : List.of())));
         var uploadCount = new java.util.concurrent.atomic.AtomicInteger();
         when(client.apiMultipart(anyString(), eq(connection), any(), anyString(), anyString(), any(byte[].class), any()))
                 .thenAnswer(call -> uploadResponse("image-" + uploadCount.incrementAndGet()));
@@ -98,6 +101,12 @@ class TikTokShopOfficialPublishingProviderTest {
         request.put("skuStocks", matrix.stocks(12));
         request.put("printListingProfile", new com.yingdao.aicommerce.product.application.ProductPrintListingProfile(
                 "TIKTOK_SHOP", "PH", capture.getTitle(), new BigDecimal("259.00"), 12, "601302", "", "", List.of()));
+        if (skuCount == 60) {
+            var profile = json.convertValue(request.get("printListingProfile"),
+                    new tools.jackson.core.type.TypeReference<Map<String,Object>>() {});
+            profile.put("fixedAttributes", Map.of("neckline", "Crew Neck"));
+            request.put("printListingProfile", profile);
+        }
         var boundary = mock(ProductPublishingProvider.ExternalCreateBoundary.class);
 
         var result = provider.publish(capture, "TIKTOK_SHOP", "shop-local", request, boundary);
@@ -107,6 +116,10 @@ class TikTokShopOfficialPublishingProviderTest {
         verify(boundary, times(1)).enter();
         assertThat(created.getValue()).containsEntry("save_mode", "LISTING").containsEntry("title",
                 useAiTitle ? "Women Printed Short Sleeve Crew Neck Tee" : capture.getTitle());
+        if (skuCount == 60) {
+            assertThat(created.getValue()).containsEntry("product_attributes",
+                    List.of(Map.of("id", "neck-id", "values", List.of(Map.of("id", "crew-id")))));
+        }
         if (!useAiTitle) verifyNoInteractions(titles);
         assertThat(remote.get().stream().map(sku -> sku.get("seller_sku")).toList())
                 .containsExactlyElementsOf(matrix.sellerSkus());

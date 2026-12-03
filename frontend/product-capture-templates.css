@@ -124,6 +124,15 @@
 #capture-template-workspace .ct-listing-category { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; }
 #capture-template-workspace .ct-listing-category :is(select, .ct-listing-note) { grid-column: 1 / -1; }
 #capture-template-workspace .ct-listing-note { margin: 0; color: var(--muted); font-size: 12px; }
+#capture-template-workspace .ct-attributes-section { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 16px; }
+#capture-template-workspace .ct-attributes-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; padding-top: 12px; }
+#capture-template-workspace .ct-attributes-grid input { box-sizing: border-box; }
+@container (max-width: 700px) {
+  #capture-template-workspace .ct-attributes-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container (max-width: 310px) {
+  #capture-template-workspace .ct-attributes-grid { grid-template-columns: minmax(0, 1fr); }
+}
 @container (max-width: 520px) {
   #capture-template-workspace .ct-listing-grid,
   #capture-template-workspace .ct-listing-category { grid-template-columns: minmax(0, 1fr); }

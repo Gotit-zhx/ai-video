@@ -94,26 +94,59 @@ public final class TikTokProductAttributeResolver {
     List<Map<String,Object>> resolve(MarketplaceAccess.Connection connection, ProductCapture capture,
                                       String categoryId, String categoryVersion, Object suppliedAttributes,
                                       List<ProductCaptureImage> images, ShopeeAttributeResolver vision, String material) {
+        return resolve(connection, capture, categoryId, categoryVersion, suppliedAttributes, images, vision, material, null);
+    }
+
+    List<Map<String,Object>> resolve(MarketplaceAccess.Connection connection, ProductCapture capture,
+                                      String categoryId, String categoryVersion, Object suppliedAttributes,
+                                      List<ProductCaptureImage> images, ShopeeAttributeResolver vision,
+                                      String material, Map<String,String> fixedAttributes) {
         if (categoryId == null || !categoryId.matches("[0-9]+")) throw conflict("TikTok Shop 目标叶子类目 ID 无效");
         if (categoryVersion == null || !Set.of("v1", "v2").contains(categoryVersion)) throw conflict("TikTok Shop 目标类目版本无效");
-        Map<String, Object> response = client.apiGet(
-                "/product/" + client.apiVersion() + "/categories/" + categoryId + "/attributes",
-                connection.tokens().accessToken(), connection.shop().getShopCipher(),
-                Map.of("locale", "en-US", "category_version", categoryVersion));
-        Object definitions = object(response.get("data")).get("attributes");
-        if (!(definitions instanceof List<?> list)) throw conflict("TikTok Shop 官方类目属性响应缺少 attributes，未创建商品");
+        var path = "/product/" + client.apiVersion() + "/categories/" + categoryId + "/attributes";
+        var list = definitions(connection, path, categoryVersion, "en-US");
+        Map<String,Map<String,String>> chineseLabels = Map.of();
+        if (fixedAttributes != null && fixedAttributes.values().stream().flatMapToInt(String::codePoints)
+                .anyMatch(c -> Character.UnicodeScript.of(c) == Character.UnicodeScript.HAN)) {
+            chineseLabels = optionLabels(definitions(connection, path, categoryVersion, "zh-CN"));
+        }
         MissingAttributeFiller fill = vision == null ? null : (missing, resolved) ->
                 inferMissing(vision, capture, images, categoryId + ":" + categoryVersion, missing, resolved);
-        return resolveFromDefinitions(capture, list, suppliedAttributes, fill, material);
+        return resolveFromDefinitions(capture, list, suppliedAttributes, fill, material, fixedAttributes, chineseLabels);
+    }
+
+    private List<?> definitions(MarketplaceAccess.Connection connection, String path, String version, String locale) {
+        var response = client.apiGet(path, connection.tokens().accessToken(), connection.shop().getShopCipher(),
+                Map.of("locale", locale, "category_version", version));
+        if (object(response.get("data")).get("attributes") instanceof List<?> list) return list;
+        throw conflict("TikTok Shop 官方类目属性响应缺少 attributes，未创建商品");
+    }
+
+    /** Join translated options through both official identifiers. Names and response order can differ by locale. */
+    private static Map<String,Map<String,String>> optionLabels(List<?> definitions) {
+        var result = new LinkedHashMap<String,Map<String,String>>();
+        for (Object raw : definitions) {
+            var definition = object(raw);
+            if (!"PRODUCT_PROPERTY".equals(text(definition.get("type")))) continue;
+            var options = new LinkedHashMap<String,String>();
+            for (var option : objects(definition.get("values"))) {
+                String id = text(option.get("id")), label = text(option.get("name"));
+                if (id != null && label != null) options.put(id, label);
+            }
+            result.put(text(definition.get("id")), options);
+        }
+        return result;
     }
 
     public List<Map<String, Object>> resolveFromDefinitions(ProductCapture capture, List<?> definitions,
                                                             Object suppliedAttributes) {
-        return resolveFromDefinitions(capture, definitions, suppliedAttributes, null, "");
+        return resolveFromDefinitions(capture, definitions, suppliedAttributes, null, "", null, Map.of());
     }
 
     private List<Map<String,Object>> resolveFromDefinitions(ProductCapture capture, List<?> definitions,
-                                                            Object suppliedAttributes, MissingAttributeFiller fill, String material) {
+                                                            Object suppliedAttributes, MissingAttributeFiller fill, String material,
+                                                            Map<String,String> fixedAttributes,
+                                                            Map<String,Map<String,String>> chineseLabels) {
         Map<String, Map<String, Object>> properties = new LinkedHashMap<>();
         for (Object raw : definitions) {
             Map<String, Object> definition = object(raw);
@@ -125,9 +158,22 @@ public final class TikTokProductAttributeResolver {
             String id = text(definition.get("id"));
             if (properties.putIfAbsent(id, definition) != null) throw conflict("TikTok Shop 官方商品属性 ID 重复：" + id);
         }
-        Map<String, List<String>> source = sourceAttributes(capture);
         Map<String, List<Map<String, Object>>> resolved = new LinkedHashMap<>();
-        if (!material.isEmpty()) {
+        boolean templateManaged = fixedAttributes != null;
+        if (templateManaged) {
+            var configured = new LinkedHashMap<>(fixedAttributes);
+            if (!material.isEmpty()) configured.putIfAbsent("material", material);
+            var fixed = ListingFixedAttributes.match("TikTok Shop", configured, properties.values(),
+                    TikTokProductAttributeResolver::name,
+                    (property, key) -> fixedOptionIds(key, property, configured.get(key), chineseLabels).size() == 1);
+            fixed.forEach((key, property) -> {
+                String entered = configured.get(key);
+                var value = fixedValue(key, property, entered, chineseLabels);
+                if (value == null) throw conflict("TikTok Shop 目标类目不接受模板" + ListingFixedAttributes.label(key)
+                        + "「" + entered + "」，请在模板中修改");
+                resolved.put(text(property.get("id")), List.of(value));
+            });
+        } else if (!material.isEmpty()) {
             var materialProperties = properties.values().stream().filter(p -> "material".equals(propertyName(name(p)))).toList();
             if (materialProperties.size() != 1) throw conflict("TikTok Shop 目标类目没有可确认的材质属性，请核对模板类目");
             var property = materialProperties.getFirst();
@@ -144,6 +190,7 @@ public final class TikTokProductAttributeResolver {
                 String id = text(attribute.get("id"));
                 Map<String, Object> definition = properties.get(id);
                 if (definition == null) throw conflict("TikTok Shop 商品属性不属于目标类目：" + (id == null ? "缺少属性 ID" : id));
+                if (templateManaged && ListingFixedAttributes.isManaged(name(definition))) continue;
                 if (!material.isEmpty() && "material".equals(propertyName(name(definition)))) continue;
                 if (resolved.containsKey(id)) throw conflict("TikTok Shop 商品属性重复：" + name(definition));
                 List<Map<String, Object>> values = suppliedValues(definition, attribute.get("values"));
@@ -151,14 +198,23 @@ public final class TikTokProductAttributeResolver {
                 resolved.put(id, values);
             }
         }
+        Map<String,List<String>> source = null;
         for (Map.Entry<String, Map<String, Object>> entry : properties.entrySet()) {
             if (resolved.containsKey(entry.getKey())) continue;
+            if (templateManaged && ListingFixedAttributes.isManaged(name(entry.getValue()))) continue;
+            if (source == null) source = sourceAttributes(capture);
             List<String> values = source.getOrDefault(propertyName(name(entry.getValue())), List.of());
             List<Map<String, Object>> matched = sourceValues(entry.getValue(), values);
             if (!matched.isEmpty()) resolved.put(entry.getKey(), matched);
         }
         var missing = missingRequired(properties, resolved);
-        while (!missing.isEmpty() && fill != null) {
+        while (!missing.isEmpty()) {
+            if (templateManaged) {
+                var manual = missing.stream().map(TikTokProductAttributeResolver::name)
+                        .filter(ListingFixedAttributes::isManaged).map(ListingFixedAttributes::displayName).toList();
+                if (!manual.isEmpty()) throw conflict("请在采集模板填写 TikTok Shop 必填商品属性：" + String.join("、", manual));
+            }
+            if (fill == null) break;
             int known = resolved.size();
             fill.fill(missing, resolved);
             if (resolved.size() <= known) break;
@@ -170,6 +226,31 @@ public final class TikTokProductAttributeResolver {
         List<Map<String, Object>> result = new ArrayList<>();
         resolved.forEach((id, values) -> result.add(Map.of("id", id, "values", List.copyOf(values))));
         return List.copyOf(result);
+    }
+
+    private Set<String> fixedOptionIds(String key, Map<String,Object> property, String entered,
+                                       Map<String,Map<String,String>> chineseLabels) {
+        // Preserve a direct official label before considering translated names.
+        var exact = new LinkedHashSet<String>();
+        var translated = chineseLabels.getOrDefault(text(property.get("id")), Map.of());
+        for (var candidate : objects(property.get("values"))) {
+            var id = text(candidate.get("id"));
+            if (id != null && (entered.equalsIgnoreCase(text(candidate.get("name"))) || entered.equals(translated.get(id))))
+                exact.add(id);
+        }
+        if (!exact.isEmpty()) return exact;
+        var ids = new LinkedHashSet<String>();
+        for (String alias : ListingFixedAttributes.valueNames(key, entered))
+            ids.addAll(matchingBuiltInIds(property, alias));
+        return ids;
+    }
+
+    private Map<String,Object> fixedValue(String key, Map<String,Object> property, String entered,
+                                          Map<String,Map<String,String>> chineseLabels) {
+        var ids = fixedOptionIds(key, property, entered, chineseLabels);
+        if (ids.size() == 1) return Map.of("id", ids.iterator().next());
+        if (!ids.isEmpty()) return null;
+        return matchName(property, "material".equals(key) ? ListingMaterialNames.english(entered) : entered);
     }
 
     private List<Map<String,Object>> missingRequired(Map<String,Map<String,Object>> properties,

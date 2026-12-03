@@ -38,6 +38,9 @@ class TikTokProductAttributeResolverTest {
         var previous = List.of(attribute("100157", "11"));
         assertThat(resolver.resolve(connection, capture(Map.of()), "601302", "v2", previous, List.of(), vision, "混纺"))
                 .containsExactly(Map.of("id", "100157", "values", List.of(Map.of("name", "Blended Fabric"))));
+        assertThat(resolver.resolve(connection, capture(Map.of()), "601302", "v2", previous, List.of(), vision,
+                "", Map.of("material", "混纺")))
+                .containsExactly(Map.of("id", "100157", "values", List.of(Map.of("name", "Blended Fabric"))));
         material.put("is_customizable", false);
         assertThatThrownBy(() -> resolver.resolve(connection, capture(Map.of()), "601302", "v2", previous, List.of(), vision, "混纺"))
                 .hasMessageContaining("不接受模板材质");
@@ -45,6 +48,107 @@ class TikTokProductAttributeResolverTest {
         assertThat(resolver.resolve(connection, capture(Map.of()), "601302", "v2", previous, List.of(), vision, "混纺"))
                 .containsExactly(attribute("100157", "12"));
         verifyNoInteractions(vision);
+    }
+
+    @Test
+    void allFifteenTemplateValuesUseOfficialProductIdsIncludingBothDesigns() {
+        // A12, Philippines, leaf 601302 v2. Both locale samples were read from TikTok on 2026-12-02.
+        record Field(String key, String id, String name, String chineseName, String optionId, String option, String chineseOption) {}
+        var fields = List.of(
+                new Field("material", "100157", "Material", "材质", "1000039", "Cotton", "棉"),
+                new Field("fit", "100399", "Fit", "包容度", "1001181", "Loose-fitting", "宽松"),
+                new Field("pattern", "100198", "Pattern", "图案花纹", "1001183", "Floral", "花朵"),
+                new Field("sleeveType", "100396", "Sleeve type", "袖型", "1001146", "Batwing sleeve", "蝙蝠袖"),
+                new Field("style", "100398", "Style", "风格", "1001166", "Boho", "波西米亚风"),
+                new Field("neckline", "100393", "Neckline", "领型", "1001126", "Crew neck", "小圆领"),
+                new Field("sizeType", "101127", "Size type", "尺码类型", "1002679", "Petite", "小个子版型"),
+                new Field("careInstructions", "100401", "Washing instructions", "洗涤说明", "1001195", "Hand wash only", "仅限手洗"),
+                new Field("season", "100397", "Season", "季节", "1001162", "Summer", "夏"),
+                new Field("quantityPerPack", "100347", "Quantity per pack", "每包数量", "1000257", "2", "2"),
+                new Field("garmentLength", "100394", "Clothing length", "衣长", "1001138", "Short", "短款"),
+                new Field("occasion", "100392", "Occasion", "场合", "1001124", "Casual", "休闲"),
+                new Field("sleeveLength", "100395", "Sleeve length", "袖长", "1001141", "Short sleeve", "短袖"),
+                new Field("design", "100757", "Design", "设计", "1003681", "Ruffle", "荷叶边"),
+                new Field("design2", "100406", "Embellishment", "设计", "1001230", "Rhinestones", "水钻"));
+        var configured = new LinkedHashMap<String,String>();
+        var english = new java.util.ArrayList<Map<String,Object>>();
+        var chinese = new java.util.ArrayList<Map<String,Object>>();
+        var expected = new java.util.ArrayList<Map<String,Object>>();
+        for (var field : fields) {
+            configured.put(field.key(), field.chineseOption());
+            boolean required = field.key().equals("material");
+            english.add(property(field.id(), field.name(), required, field.optionId(), field.option()));
+            chinese.addFirst(property(field.id(), field.chineseName(), required, field.optionId(), field.chineseOption()));
+            expected.add(attribute(field.id(), field.optionId()));
+        }
+        var vision = mock(ShopeeAttributeResolver.class);
+        var source = capture(Map.of("attributes", Map.of("Neckline", "V-neck")));
+        var connection = targetDefinitions(english);
+        when(client.apiGet(anyString(), anyString(), anyString(), eq(Map.of("locale", "zh-CN", "category_version", "v2"))))
+                .thenReturn(Map.of("data", Map.of("attributes", chinese)));
+        assertThat(resolver.resolve(connection, source, "601302", "v2",
+                List.of(attribute("100393", "1001127")), List.of(), vision, "", configured))
+                .containsExactlyInAnyOrderElementsOf(expected);
+        verifyNoInteractions(vision);
+    }
+
+    @Test
+    void matchesChineseTemplateValuesByPropertyAndValueIdAcrossBothOfficialLocales() {
+        var cut = property("100757", "Design", false, "10", "Ruffle", "11", "Asymmetrical");
+        var trim = property("100406", "Embellishment", false, "10", "Beads", "90", "Rhinestones");
+        var fit = property("100399", "Fit", false, "12", "Loose-fitting");
+        var connection = targetDefinitions(List.of(cut, trim, fit));
+        when(client.apiGet(anyString(), anyString(), anyString(), eq(Map.of("locale", "zh-CN", "category_version", "v2"))))
+                .thenReturn(Map.of("data", Map.of("attributes", List.of(
+                        property("100406", "设计", false, "90", "水钻", "10", "珠子"),
+                        property("100399", "包容度", false, "12", "宽松"),
+                        property("100757", "设计", false, "99", "仅旧版选项", "11", "非对称", "10", "荷叶边")))));
+        assertThat(resolver.resolve(connection, capture(Map.of()), "601302", "v2", null, List.of(), null, "",
+                Map.of("design", "荷叶边", "design2", "水钻", "fit", "宽松"))).containsExactlyInAnyOrder(
+                        attribute("100757", "10"), attribute("100406", "90"), attribute("100399", "12"));
+        assertThatThrownBy(() -> resolver.resolve(connection, capture(Map.of()), "601302", "v2", null, List.of(), null,
+                "", Map.of("design", "仅旧版选项"))).hasMessageContaining("设计");
+    }
+
+    @Test
+    void blankManagedFieldsStayBlankAndRequiredManagedFieldsMustBeFilledByOperator() {
+        var style = property("style", "Style", false, "basic", "Basic");
+        var material = property("mat", "Material", false, "poly", "Polyester");
+        var condition = property("condition", "Condition", true, "new", "New");
+        var connection = targetDefinitions(List.of(style, material, condition));
+        var source = capture(Map.of("attributes", Map.of("Material", "Polyester", "Style", "Basic", "Condition", "New")));
+        var vision = mock(ShopeeAttributeResolver.class);
+        var supplied = List.of(attribute("mat", "poly"));
+        assertThat(resolver.resolve(connection, source, "601302", "v2", supplied, List.of(), vision, "", Map.of()))
+                .containsExactly(attribute("condition","new"));
+        material.put("is_requried", true);
+        assertThatThrownBy(() -> resolver.resolve(connection, source, "601302", "v2", supplied, List.of(), vision, "", Map.of()))
+                .hasMessageContaining("模板").hasMessageContaining("材质").hasMessageContaining("Material");
+        verifyNoInteractions(vision);
+    }
+
+    @Test
+    void rejectsUnsupportedOrAmbiguousTemplateValuesBeforeExternalCreate() {
+        var design1 = property("1", "Design", false, "a", "Cut Out");
+        var design2 = property("2", "Design", false, "b", "Cut Out");
+        var connection = targetDefinitions(List.of(design1, design2, property("season", "Season", false, "s", "Summer")));
+        var source = capture(Map.of());
+        assertThatThrownBy(() -> resolver.resolve(connection, source, "601302", "v2", null, List.of(), null, "",
+                Map.of("design","Cut Out"))).hasMessageContaining("设计");
+        assertThatThrownBy(() -> resolver.resolve(connection, source, "601302", "v2", null, List.of(), null, "",
+                Map.of("season","Missing season"))).hasMessageContaining("季节");
+        assertThatThrownBy(() -> resolver.resolve(connection, source, "601302", "v2", null, List.of(), null, "",
+                Map.of("neckline","Crew Neck"))).hasMessageContaining("领型");
+    }
+
+    private MarketplaceAccess.Connection targetDefinitions(List<Map<String,Object>> definitions) {
+        Shop shop = mock(Shop.class);
+        when(shop.getShopCipher()).thenReturn("cipher");
+        when(client.apiVersion()).thenReturn("202309");
+        when(client.apiGet(anyString(),anyString(),anyString(),anyMap()))
+                .thenReturn(Map.of("data", Map.of("attributes", definitions)));
+        return new MarketplaceAccess.Connection(shop, new MarketplaceAccess.TokenSet(
+                "access", "refresh", Instant.now(), Instant.now(), List.of()));
     }
 
     @Test

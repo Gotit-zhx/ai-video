@@ -219,6 +219,28 @@ class ShopeeProductVideoPublicationTest {
                 "package_length",new BigDecimal("5"),"package_width",new BigDecimal("25"),"package_height",new BigDecimal("25")));
         assertThat(capture.getDescription()).isEqualTo("Description");
     }
+    @Test void frozenEmptyAttributesCannotLeakFromLegacyShopeePayloadIntoAddItem() {
+        when(videos.upload(capture,connection)).thenReturn(ShopeeProductVideoUploader.UploadedVideo.none());
+        var body = new java.util.LinkedHashMap<>(request());
+        body.put("printListingProfile", Map.of("fixedAttributes", Map.of()));
+        var old = Map.of("attribute_id",100134,"attribute_value_list",List.of(Map.of("value_id",1149)));
+        body.put("shopeePayload", Map.of("attribute_list",List.of(old)));
+        provider.publish(capture,"SHOPEE",connection.shop().getId(),body,()->{});
+        @SuppressWarnings("unchecked") ArgumentCaptor<Map<String,Object>> payload=ArgumentCaptor.forClass(Map.class);
+        verify(client).shopPost(eq("/api/v2/product/add_item"),eq(connection),payload.capture());
+        assertThat(payload.getValue()).doesNotContainKey("attribute_list");
+    }
+
+    @Test void invalidFrozenMaterialStopsBeforeUploadAndCreate() {
+        var body = new java.util.LinkedHashMap<>(request());
+        body.put("printListingProfile", Map.of("fixedAttributes", Map.of("material","混纺")));
+        assertThatThrownBy(() -> provider.publish(capture,"SHOPEE",connection.shop().getId(),body,()->events.add("create")))
+                .hasMessageContaining("混纺");
+        assertThat(events).isEmpty();
+        verifyNoInteractions(videos);
+        verify(client,never()).shopPost(eq("/api/v2/product/add_item"),any(),anyMap());
+    }
+
     @Test void actualAddItemEnablesBothDestinationChannelsAndNeverOverridesOfficialFreight() {
         var logistics=new com.yingdao.aicommerce.product.application.ProductListingLogisticsService(
                 mock(org.springframework.jdbc.core.JdbcTemplate.class),mock(ShopAuthorizationService.class),client,new ObjectMapper());

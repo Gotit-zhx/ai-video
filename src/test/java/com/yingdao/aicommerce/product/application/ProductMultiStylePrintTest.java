@@ -222,6 +222,15 @@ class ProductMultiStylePrintTest {
         assertThrows(BusinessException.class, () -> naming.apply(saved.get(), rows, Map.of("merchantStyleCode","B22")));
     }
 
+    @Test void fixedAttributesRequireTemplateListingDataEvenForAnOlderClient() {
+        when(templates.requirePrintBase("template", user)).thenReturn(new ProductCaptureTemplateService.View("template",
+                3, "Shirts", "", List.of(vest), false, Map.of("neckline","Round")));
+        var settings = new ProductPrintProductionService.Settings("art", "template", 3L, false);
+        var problem = assertThrows(BusinessException.class, () -> production.prepare("source", settings, List.of(vestImage), user));
+        assertEquals("请在采集模板填写上架资料", problem.getMessage());
+        verify(captureMapper, never()).insert(any(ProductCapture.class));
+    }
+
     @Test void sharesTopLevelOfferWhenOnlySecondGarmentIsSelected() {
         var settings = new ProductPrintProductionService.Settings("art", "template", 3L, true, List.of("vest"));
         var draft = production.prepare("source", settings, List.of(vestImage), user);
@@ -238,9 +247,15 @@ class ProductMultiStylePrintTest {
     void freezesShopWarehouseAndSharedPlatformOfferWithExactlyTheSelectedGarments(boolean both) {
         var tiktok = new ProductPrintListingProfile("TIKTOK_SHOP", "PH", "TikTok product", new BigDecimal("199"),
                 12, "456", "", "", List.of());
-        setTemplate(style("tee", "Classic", "A12", sizes, List.of(offer, tiktok)), vest);
+        var shared = Map.of("material", "混纺", "sleeveType","Set-in", "neckline", "Crew neck");
+        when(templates.requirePrintBase("template", user)).thenReturn(new ProductCaptureTemplateService.View("template",
+                3, "Shirts", "", List.of(style("tee", "Classic", "A12", sizes, List.of(offer, tiktok)), vest), false, shared));
         var settings = both ? selection : new ProductPrintProductionService.Settings("art", "template", 3L, true, List.of("vest"));
         var draft = production.prepare("source", settings, both ? List.of(vestImage, teeImage) : List.of(vestImage), user);
+        for (var profile : ProductPrintListingProfile.profiles(saved.get(),json)) {
+            assertEquals(shared, profile.fixedAttributes());
+            assertEquals("混纺", profile.material());
+        }
         var captures = mock(ProductCaptureService.class);
         when(captures.get(draft.id(), user)).thenReturn(new ProductCaptureService.CaptureDetail(
                 saved.get(), rows, images, List.of(), Map.of(), Map.of()));
@@ -266,7 +281,8 @@ class ProductMultiStylePrintTest {
         ReflectionTestUtils.setField(workflows, "listingWarehouses", warehouses);
         when(captureMapper.selectOne(any())).thenReturn(saved.get());
         var request = Map.<String, Object>of("confirmed",true,"destinationPlatform","TIKTOK","shopId","tk-shop",
-                "printDirectListing",true,"merchantStyleCode","B22","warehouseId","wrong-client-id");
+                "printDirectListing",true,"merchantStyleCode","B22","warehouseId","wrong-client-id",
+                "printListingProfile",Map.of("fixedAttributes", Map.of("material","fake")));
         var result = workflows.create(draft.id(), request, "multi-workflow-123", user);
         var inserted = ArgumentCaptor.forClass(ProductPublishWorkflow.class);
         verify(workflowMapper).insert(inserted.capture());
@@ -274,6 +290,9 @@ class ProductMultiStylePrintTest {
         assertEquals(draft.printSkus(), result.workflow().printSkus());
         assertEquals("warehouse-shop-template", frozen.get("warehouseId"));
         assertEquals("456", frozen.get("categoryId"));
+        assertTrue(ProductPrintListingProfile.hasFixedAttributes(frozen));
+        assertEquals(shared,ProductPrintListingProfile.fixedAttributes(frozen));
+        assertEquals("混纺",ProductPrintListingProfile.material(frozen));
         assertFalse(frozen.containsKey("merchantStyleCode"));
         assertEquals("Shared details", ProductListingTemplateService.snapshotFrom(frozen).get("description"));
         var stock = (Map<?,?>) frozen.get("skuStocks");

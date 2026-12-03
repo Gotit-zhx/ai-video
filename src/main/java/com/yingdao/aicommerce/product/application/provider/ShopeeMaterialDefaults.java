@@ -25,6 +25,11 @@ final class ShopeeMaterialDefaults {
             if (entry instanceof Map<?,?> category && String.valueOf(categoryId).equals(String.valueOf(category.get("category_id")))
                     && category.get("attribute_tree") instanceof List<?> definitions) {
                 List<?> current = supplied instanceof List<?> values ? values : List.of();
+                if (ProductPrintListingProfile.hasFixedAttributes(request)) {
+                    return ShopeeFixedAttributes.resolve(definitions, current, request, (resolved, missing) -> {
+                        throw failure("Shopee 缺少必填类目属性：" + missing.getFirst().get("name"));
+                    });
+                }
                 String material = ProductPrintListingProfile.material(request);
                 return material.isBlank() ? resolve(current, definitions) : fromTemplate(current, definitions, material);
             }

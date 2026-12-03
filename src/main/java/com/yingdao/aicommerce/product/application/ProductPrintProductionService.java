@@ -105,8 +105,10 @@ public class ProductPrintProductionService {
         String style = variant.styleCode();
         var colors = variant.colors();
         var sizes = variant.sizes();
-        var profiles = ProductPrintListingProfile.normalize(template.variants().getFirst().listingProfiles());
-        boolean templateOnly = multi || settings.templateOnly() || !profiles.isEmpty();
+        var profiles = ProductPrintListingProfile.normalize(template.variants().getFirst().listingProfiles()).stream()
+                .map(profile -> profile.withTemplateAttributes(template.fixedAttributes())).toList();
+        boolean templateOnly = multi || settings.templateOnly() || !profiles.isEmpty()
+                || (template.fixedAttributes() != null && !template.fixedAttributes().isEmpty());
         var sourceDetail = templateOnly ? null : captures.printSourceForProduction(sourceId, user);
         var source = templateOnly ? captures.getPrintSource(sourceId, user).capture() : sourceDetail.capture();
         var sourceSkus = templateOnly ? List.<ProductCaptureSku>of() : sourceDetail.skus();

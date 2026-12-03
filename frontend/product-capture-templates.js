@@ -17,6 +17,12 @@
   const listingPanels = new Map(listingTabs.map(tab => [
     tab.dataset.ctListingPlatform, root.querySelector('#' + tab.getAttribute('aria-controls'))
   ]));
+  const fixedAttributeFields = [
+    ['material', '材质'], ['fit', '包容度'], ['pattern', '图案花纹'], ['sleeveType', '袖型'],
+    ['style', '风格'], ['neckline', '领型'], ['sizeType', '尺码类型'], ['careInstructions', '洗涤说明'],
+    ['season', '季节'], ['quantityPerPack', '每包数量'], ['garmentLength', '衣长'], ['occasion', '场合'],
+    ['sleeveLength', '袖长'], ['design', '设计（款式）'], ['design2', '设计（装饰）']
+  ];
   const selectedListingSites = new Map();
   const variant = (name='',image='',filename='',sample=false) => ({id:uid(),name,image,filename,sample,styleCode:'',colors:[color('','')],sizes:[],listingProfiles:[]});
   const newTemplate = () => ({id:uid(),name:'',description:'',variants:[variant()]});
@@ -39,6 +45,7 @@
     upload:file=>{const body=new FormData();body.append('file',file);return request(`${endpoint}/images`,{method:'POST',body});},
     save:(template,draft)=>request(`${endpoint}/${encodeURIComponent(template.id)}`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({
       version:template.version||0,draft,name:template.name,description:template.description,
+      fixedAttributes:template.fixedAttributes || {},
       removedVariantIds:(template.savedStyleIds || []).filter(id => !template.variants.some(style => style.id === id)),
       variants: template.variants.map(v => ({
         id: v.id, name: v.name, imageId: v.imageId, styleCode: v.styleCode,
@@ -341,6 +348,42 @@
     return label;
   }
 
+  function drawFixedAttributes() {
+    const template = current();
+    const values = template.fixedAttributes || {};
+    const profiles = template.variants[0].listingProfiles || [];
+    const legacyMaterials = new Set(profiles.map(profile => (profile.material || '').trim()));
+    const fields = fixedAttributeFields.map(([key, title]) => {
+      const input = el('input');
+      input.id = 'ct-attribute-' + key;
+      input.maxLength = 128;
+      input.value = values[key] || '';
+      input.disabled = busy || !canEdit;
+      const field = profileField(title, input);
+      if (key === 'material' && !Object.hasOwn(values, key)) {
+        if (legacyMaterials.size === 1) input.value = [...legacyMaterials][0];
+        if (legacyMaterials.size > 1) {
+          const note = el('span', 'listing-note', '原站点材质不同，填写后统一应用。');
+          note.id = 'ct-material-note';
+          input.setAttribute('aria-describedby', note.id);
+          field.append(note);
+        }
+      }
+      input.oninput = () => {
+        (template.fixedAttributes ||= {})[key] = input.value.trim();
+        if (key === 'material') {
+          field.querySelector('.ct-listing-note')?.remove();
+          input.removeAttribute('aria-describedby');
+          // Keep the editor in sync when a later blank value explicitly clears the shared material.
+          for (const profile of profiles) profile.material = '';
+        }
+        changed();
+      };
+      return field;
+    });
+    $('fixed-attributes').replaceChildren(...fields);
+  }
+
   function inputFor(profile, key, options = {}) {
     const input = el('input');
     Object.assign(input, options);
@@ -474,11 +517,11 @@
       grid.append(regionField, title, priceLabel,
         profileField('每个 SKU 的库存', inputFor(profile, 'stock', {type:'number', min:'0', max:'99999', step:'1'})),
         categoryRow, profileField('品牌编号（留空为无品牌）', inputFor(profile, 'brandId', {maxLength:19, inputMode:'numeric'})),
-        profileField('品牌名称', inputFor(profile, 'brandName', {maxLength:128})),
-        profileField('材质', inputFor(profile, 'material', {maxLength:128})));
+        profileField('品牌名称', inputFor(profile, 'brandName', {maxLength:128})));
       panel.append(heading, grid);
       container.append(panel);
     }
+    drawFixedAttributes();
     lockControls();
   }
 

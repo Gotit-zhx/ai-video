@@ -1,6 +1,8 @@
 # 平台必填参数约定
 
-商家要求（2026-09-21）：Shopee 与 TikTok Shop 的必填项应由系统记住并自动补全，不依赖聊天或逐次接口失败。按平台、站点和目标叶子类目读取官方规则，不共享属性编号，不把当前类目清单硬编码成全平台清单。
+商品运营 v2.0 的新套版任务从采集模板读取 15 项固定商品属性。同一模板只填写一份，全部版型和目标店铺共用。上架时按目标平台、站点和类目的官方定义匹配属性与选项。固定属性中的必填项缺失、已填值无法匹配时，提示运营修正模板。选填项可留空。每笔任务使用提交时的属性快照。早于此功能创建的任务按原规则恢复。字段和操作见[采集模板](../../guides/capture-template-preview.md#固定商品属性)。
+
+原商品运营流程沿用以下商家约定（2026-09-21）。Shopee 与 TikTok Shop 的必填项由系统记住并自动补全。按平台、站点和目标叶子类目读取官方规则，不共享属性编号。
 
 - Shopee：get_attribute_tree 读取 mandatory、选项与数量限制；get_item_limit 读取标题、价格、尺码表限制。ShopeeAttributeResolver 在图片/视频提交前补齐缺失必填属性；依据原始采集文字、SKU 和原图进行识别，校验官方选项并缓存证据。材质空缺时使用商家指定的 Cotton 默认值。
 - TikTok Shop：目标站点 category_version 对应的 categories/{id}/attributes、categories/{id}/rules；现有 TikTokProductAttributeResolver 处理 is_requried/is_required、条件必填、单多选和源属性映射，发布前 listing_check 校验。不能用 Shopee 属性 ID 代替 TikTok 属性 ID。

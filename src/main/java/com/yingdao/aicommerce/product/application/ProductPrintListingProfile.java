@@ -10,18 +10,29 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.TreeMap;
 
 /** Listing facts entered on a V2 style template and frozen for each target shop. */
 public record ProductPrintListingProfile(String platform, String region, String title, BigDecimal price,
                                          Integer stock, String categoryId, String brandId, String brandName,
                                          List<Attribute> attributes,
                                          @JsonInclude(JsonInclude.Include.NON_EMPTY)
-                                         String material) {
+                                         String material,
+                                         @JsonInclude(JsonInclude.Include.NON_NULL)
+                                         Map<String, String> fixedAttributes) {
+    public ProductPrintListingProfile(String platform, String region, String title, BigDecimal price,
+                                      Integer stock, String categoryId, String brandId, String brandName,
+                                      List<Attribute> attributes, String material) {
+        this(platform, region, title, price, stock, categoryId, brandId, brandName, attributes, material, null);
+    }
+
     public ProductPrintListingProfile(String platform, String region, String title, BigDecimal price,
                                       Integer stock, String categoryId, String brandId, String brandName,
                                       List<Attribute> attributes) {
@@ -30,6 +41,41 @@ public record ProductPrintListingProfile(String platform, String region, String 
 
     ProductPrintListingProfile withMaterial(String value) {
         return new ProductPrintListingProfile(platform, region, title, price, stock, categoryId, brandId, brandName, attributes, value);
+    }
+
+    static Map<String, String> normalizeFixedAttributes(Map<String, String> input) {
+        if (input == null || input.isEmpty()) return Map.of();
+        var values = new TreeMap<String, String>();
+        for (var entry : input.entrySet()) {
+            String key = entry.getKey();
+            if (key == null || !ProductFixedAttributeNames.labels().containsKey(key)) throw bad("模板商品属性名称无效");
+            String value = text(entry.getValue(), 128, "商品属性");
+            // An explicit empty material clears the legacy per-site material on subsequent saves, too.
+            if (!value.isEmpty() || "material".equals(key)) values.put(key, value);
+        }
+        return Collections.unmodifiableMap(values);
+    }
+
+    ProductPrintListingProfile withTemplateAttributes(Map<String, String> fixed) {
+        if (fixed == null) fixed = Map.of();
+        return new ProductPrintListingProfile(platform, region, title, price, stock, categoryId, brandId, brandName,
+                attributes, fixed.getOrDefault("material", material), fixed);
+    }
+
+    /** New print drafts freeze even an empty selection. Older jobs retain their existing resolution rules. */
+    public static boolean hasFixedAttributes(Map<String, Object> request) {
+        return request.get(SNAPSHOT) instanceof Map<?, ?> profile && profile.get("fixedAttributes") instanceof Map<?, ?>;
+    }
+
+    public static Map<String, String> fixedAttributes(Map<String, Object> request) {
+        if (!(request.get(SNAPSHOT) instanceof Map<?, ?> profile)
+                || !(profile.get("fixedAttributes") instanceof Map<?, ?> fixed)) return Map.of();
+        var values = new LinkedHashMap<String, String>();
+        fixed.forEach((key, value) -> {
+            if (key instanceof String name && ProductFixedAttributeNames.labels().containsKey(name) && value instanceof String text && !text.isBlank())
+                values.put(name, text);
+        });
+        return Collections.unmodifiableMap(values);
     }
 
     static final String PROFILES = "printListingProfiles";
@@ -152,8 +198,11 @@ public record ProductPrintListingProfile(String platform, String region, String 
     }
 
     public static String material(Map<String, Object> request) {
-        if (request.get(SNAPSHOT) instanceof Map<?,?> profile && profile.get("material") instanceof String value)
-            return text(value, 128, "材质");
+        if (request.get(SNAPSHOT) instanceof Map<?, ?> profile) {
+            if (profile.get("fixedAttributes") instanceof Map<?, ?> fixed && fixed.get("material") instanceof String value)
+                return text(value, 128, "材质");
+            if (profile.get("material") instanceof String value) return text(value, 128, "材质");
+        }
         return "";
     }
 

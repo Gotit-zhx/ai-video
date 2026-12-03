@@ -214,6 +214,7 @@ public class ShopeeOfficialPublishingProvider implements ProductPublishingProvid
         if (sellerSku != null) addItem.put("item_sku", sellerSku);
         putOptional(addItem, "dimension", dimension(request));
         addItem.put("logistic_info", logisticInfo);
+        addItem.remove("attribute_list");
         putOptional(addItem, "attribute_list", publishAttributes);
         // Only the tenant's archived capture video can supply this media reference.
         addItem.remove("video_upload_id");

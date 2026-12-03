@@ -7,6 +7,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockMultipartFile;
 import tools.jackson.databind.ObjectMapper;
+import java.math.BigDecimal;
 import java.util.*;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -76,6 +77,25 @@ class ProductCaptureTemplateServiceTest {
         if(second!=null)colors.add(new ProductCaptureTemplateService.Color(UUID.randomUUID().toString(),"黑色","#000",second));
         return new ProductCaptureTemplateService.Save(0,"t","",List.of(new ProductCaptureTemplateService.Variant(UUID.randomUUID().toString(),"圆领",IMAGE,colors,style)));
     }
+    @Test void fixedAttributesAreValidatedAndOldSnapshotsStayDistinctFromNewEmptySelections() {
+        assertEquals(Map.of("neckline","圆领", "material",""), ProductPrintListingProfile.normalizeFixedAttributes(
+                Map.of("neckline", " 圆领 ", "material", "", "season", "")));
+        assertThrows(BusinessException.class, () -> ProductPrintListingProfile.normalizeFixedAttributes(Map.of("unknown","x")));
+        assertThrows(BusinessException.class, () -> ProductPrintListingProfile.normalizeFixedAttributes(Map.of("design","a\nb")));
+        var site = new ProductPrintListingProfile("SHOPEE", "PH", "Shirt", BigDecimal.TEN, 1, "123", "", "", List.of(), "Cotton");
+        var old = new HashMap<String,Object>();
+        var json = new ObjectMapper();
+        site.apply(old,json);
+        assertFalse(ProductPrintListingProfile.hasFixedAttributes(old));
+        assertEquals("Cotton", ProductPrintListingProfile.material(old));
+        var current = new HashMap<String,Object>();
+        site.withTemplateAttributes(Map.of()).apply(current,json);
+        assertTrue(ProductPrintListingProfile.hasFixedAttributes(current));
+        assertEquals(Map.of(),ProductPrintListingProfile.fixedAttributes(current));
+        assertEquals("Cotton",ProductPrintListingProfile.material(current));
+        assertFalse(ProductPrintListingProfile.hasFixedAttributes(Map.of("fixedAttributes",Map.of("material","forged"))));
+    }
+
     @Test void requiresAtLeastOneStyleAndRejectsMissingInvalidOrDuplicateCodes() {
         for(String code:List.of("","A1","A001","01A","款式1"))
             assertThrows(BusinessException.class,()->ProductCaptureTemplateService.normalize(withCodes(code,"WH",null)));

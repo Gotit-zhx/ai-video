@@ -92,6 +92,24 @@ class ShopeeAttributeResolverTest {
                 Map.of("printListingProfile",Map.of("material",material),"productAttributes",supplied));
     }
 
+    @Test void resolverUsesTheNewFrozenGroupAtItsNormalEntryPoint() {
+        var client = mock(ShopeeOfficialClient.class);
+        var connection = mock(com.yingdao.aicommerce.shop.application.MarketplaceAccess.Connection.class);
+        var shop = mock(com.yingdao.aicommerce.shop.domain.Shop.class);
+        when(connection.shop()).thenReturn(shop);
+        when(shop.getOrganizationId()).thenReturn("org");
+        var capture = mock(ProductCapture.class);
+        when(capture.getOrganizationId()).thenReturn("org");
+        when(client.shopGet(eq("/api/v2/product/get_attribute_tree"),eq(connection),anyMap())).thenReturn(
+                Map.of("response",Map.of("list",List.of(Map.of("category_id",42,"attribute_tree",List.of(definition))))));
+        var resolver = new ShopeeAttributeResolver(client,null,null,null,null,new ObjectMapper(),
+                "http://unused.invalid","unused",System.getProperty("java.io.tmpdir"));
+        var result = resolver.prepare(capture,List.of(),connection,42,
+                Map.of("printListingProfile",Map.of("fixedAttributes",Map.of("neckline","Round Neck"))));
+        assertThat(result).isEqualTo(List.of(Map.of("attribute_id",12,"attribute_value_list",
+                List.of(Map.of("value_id",34,"original_value_name","Round Neck")))));
+    }
+
     @Test void fixedCommerceOriginalReadsAuthorizedArchiveInsteadOfPublicUrl() {
         var h=new Images();String url=CommercePublicationDrafts.PREFIX+"tenant/key";
         var image=h.image("org","capture",url+"?original",url);
