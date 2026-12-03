@@ -6,6 +6,7 @@ import com.yingdao.aicommerce.product.domain.ProductCaptureImage;
 import com.yingdao.aicommerce.shop.infrastructure.MarketplaceImageDownloader;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
+import tools.jackson.databind.ObjectMapper;
 
 import javax.imageio.ImageIO;
 import java.awt.*;
@@ -18,7 +19,11 @@ import java.util.concurrent.*;
 @Component
 public class ProductListingTitleImages {
     private final MarketplaceImageDownloader downloader;
-    public ProductListingTitleImages(MarketplaceImageDownloader downloader) { this.downloader = downloader; }
+    private final ObjectMapper json;
+    public ProductListingTitleImages(MarketplaceImageDownloader downloader, ObjectMapper json) {
+        this.downloader = downloader;
+        this.json = json;
+    }
 
     public List<Map<String, Object>> captured(Object raw) {
         List<Source> sources = new ArrayList<>();
@@ -38,10 +43,8 @@ public class ProductListingTitleImages {
         images.stream().sorted(Comparator.comparingInt(ProductCaptureImage::getSortOrder)).forEach(image -> {
             if (!Objects.equals(capture.getOrganizationId(), image.getOrganizationId())
                     || !Objects.equals(capture.getId(), image.getCaptureId())) throw failed();
-            String url = image.getOriginalUrl();
-            // Generated drafts retain their original pixels in a tenant-bound archive.
-            if (image.getProcessedUrl() != null && (image.getProcessedUrl()+"?original").equals(url)
-                    && image.getProcessedUrl().startsWith(CommercePublicationDrafts.PREFIX)) url = image.getProcessedUrl();
+            String archive = CommercePublicationDrafts.archivedOriginalUrl(image, json);
+            String url = archive == null ? image.getOriginalUrl() : archive;
             sources.add(new Source(url, image.getRoleName(), image));
         });
         return load(sources);

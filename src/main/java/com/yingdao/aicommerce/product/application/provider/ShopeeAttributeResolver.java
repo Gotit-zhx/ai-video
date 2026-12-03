@@ -3,6 +3,7 @@ package com.yingdao.aicommerce.product.application.provider;
 import com.yingdao.aicommerce.common.exception.BusinessException;
 import com.yingdao.aicommerce.product.domain.*;
 import com.yingdao.aicommerce.product.application.CommerceImageArchive;
+import com.yingdao.aicommerce.product.application.CommercePublicationDrafts;
 import com.yingdao.aicommerce.product.application.ProductPrintListingProfile;
 import com.yingdao.aicommerce.saas.application.ModelConfigService;
 import com.yingdao.aicommerce.shop.application.MarketplaceAccess;
@@ -124,11 +125,8 @@ public class ShopeeAttributeResolver {
         if(!Objects.equals(image.getOrganizationId(),capture.getOrganizationId())||!Objects.equals(image.getCaptureId(),capture.getId()))throw bad("商品图片归属不一致");
         var archived=db.queryForList("SELECT source_key FROM product_watermark_checks WHERE organization_id=? AND capture_id=? AND image_id=? ORDER BY updated_at DESC LIMIT 1",capture.getOrganizationId(),capture.getId(),image.getId());
         if(!archived.isEmpty())return Base64.getDecoder().decode(archive.read(capture.getOrganizationId(),String.valueOf(archived.getFirst().get("source_key"))).dataBase64());
-        String processed=image.getProcessedUrl();
-        // Commerce drafts bind original and processed to the same immutable archive.
-        // Normal captures must keep the original evidence, even when an edited image exists.
-        if(processed!=null&&processed.startsWith(com.yingdao.aicommerce.product.application.CommercePublicationDrafts.PREFIX)
-                &&(processed+"?original").equals(image.getOriginalUrl()))return downloader.downloadProductImage(processed,image).bytes();
+        String archiveUrl = CommercePublicationDrafts.archivedOriginalUrl(image, json);
+        if (archiveUrl != null) return downloader.downloadProductImage(archiveUrl, image).bytes();
         return downloader.download(image.getOriginalUrl()).bytes();
     }
 

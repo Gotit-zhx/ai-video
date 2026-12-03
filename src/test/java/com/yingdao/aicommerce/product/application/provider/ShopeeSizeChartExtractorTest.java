@@ -111,6 +111,17 @@ class ShopeeSizeChartExtractorTest {
   assertThat(h.extractor.originalImage(h.capture,image)).containsExactly(1,2,3);
   verify(h.downloader).downloadProductImage(url,image);verify(h.downloader,never()).download(anyString());
  }
+ @Test void recognizesThePinnedVariantOriginalForSizeChartEvidence() {
+  var h=new Images();
+  String key="a".repeat(64)+"/"+"b".repeat(64), url=CommercePublicationDrafts.PREFIX+key;
+  String variant=java.util.UUID.randomUUID().toString();
+  var image=new ProductCaptureImage("org","capture",url+"?original&variant="+variant,"MAIN","",0,"image/png",
+          new ObjectMapper().writeValueAsString(Map.of("commerceStorageKey",key,"printVariantId",variant)));
+  image.processed(url);
+  when(h.downloader.downloadProductImage(url,image)).thenReturn(h.binary);
+  assertThat(h.extractor.originalImage(h.capture,image)).containsExactly(1,2,3);
+  verify(h.downloader,never()).download(anyString());
+ }
  @Test void measurementsKeepOriginalPixelsWhenAnEditedImageExists() {
   for(String edited:List.of("https://cdn.example/edited.png",CommercePublicationDrafts.PREFIX+"tenant/key")){
    var h=new Images();var image=h.image("org","capture","https://cdn.example/source-chart.png",edited);

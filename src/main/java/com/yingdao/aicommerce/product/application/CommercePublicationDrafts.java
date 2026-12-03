@@ -13,6 +13,23 @@ import java.util.regex.Pattern;
 @Service
 public class CommercePublicationDrafts {
  public static final String PREFIX="/api/v1/commerce-publish-images/";
+ /** The archive downloader still validates the capture, image row and pinned composition before reading bytes. */
+ public static String archivedOriginalUrl(ProductCaptureImage image, ObjectMapper json) {
+     String archive = image.getProcessedUrl(), original = image.getOriginalUrl();
+     if (archive == null || !archive.startsWith(PREFIX) || original == null) return null;
+     if (original.equals(archive + "?original")) return archive;
+     String variantPrefix = archive + "?original&variant=";
+     if (!original.startsWith(variantPrefix) || image.getSourceJson() == null) return null;
+     String variant = original.substring(variantPrefix.length());
+     try {
+         if (!UUID.fromString(variant).toString().equalsIgnoreCase(variant)) return null;
+         var source = json.readTree(image.getSourceJson());
+         return variant.equals(source.path("printVariantId").asString(""))
+                 && archive.equals(PREFIX + source.path("commerceStorageKey").asString("")) ? archive : null;
+     } catch (IllegalArgumentException | tools.jackson.core.JacksonException invalid) {
+         return null;
+     }
+ }
  private static final String HTML_ATTRIBUTES="(?:[^<>\"']|\"[^\"]*\"|'[^']*')*";
  private static final Pattern MEDIA_CONTENT=Pattern.compile("<(video|audio|iframe|object|svg|canvas)\\b"+HTML_ATTRIBUTES+">.*?</\\1\\s*>",Pattern.CASE_INSENSITIVE|Pattern.DOTALL);
  private static final Pattern MEDIA_TAG=Pattern.compile("</?(?:img|image|picture|source|video|audio|track|iframe|object|embed|svg|canvas)\\b"+HTML_ATTRIBUTES+">",Pattern.CASE_INSENSITIVE);

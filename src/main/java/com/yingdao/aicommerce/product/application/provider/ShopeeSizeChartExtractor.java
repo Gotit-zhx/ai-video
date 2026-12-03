@@ -1,6 +1,7 @@
 package com.yingdao.aicommerce.product.application.provider;
 
 import com.yingdao.aicommerce.common.exception.BusinessException;
+import com.yingdao.aicommerce.product.application.CommercePublicationDrafts;
 import com.yingdao.aicommerce.product.application.ProductListingTemplateService;
 import com.yingdao.aicommerce.product.application.ProductPrintProductionService;
 import com.yingdao.aicommerce.product.domain.*;
@@ -134,11 +135,8 @@ public class ShopeeSizeChartExtractor {
         if(!Objects.equals(image.getOrganizationId(),capture.getOrganizationId())||!Objects.equals(image.getCaptureId(),capture.getId()))throw bad("尺码图归属不一致");
         var archived=db.queryForList("SELECT source_key FROM product_watermark_checks WHERE organization_id=? AND capture_id=? AND image_id=? ORDER BY updated_at DESC LIMIT 1",capture.getOrganizationId(),capture.getId(),image.getId());
         if(!archived.isEmpty())return Base64.getDecoder().decode(archive.read(capture.getOrganizationId(),String.valueOf(archived.getFirst().get("source_key"))).dataBase64());
-        String processed=image.getProcessedUrl();
-        // Only a fixed commerce draft's original alias can use its archive image.
-        // Never extract measurements from a normal capture's AI-edited result.
-        if(processed!=null&&processed.startsWith(com.yingdao.aicommerce.product.application.CommercePublicationDrafts.PREFIX)
-                &&(processed+"?original").equals(image.getOriginalUrl()))return downloader.downloadProductImage(processed,image).bytes();
+        String archiveUrl = CommercePublicationDrafts.archivedOriginalUrl(image, json);
+        if (archiveUrl != null) return downloader.downloadProductImage(archiveUrl, image).bytes();
         return downloader.download(image.getOriginalUrl()).bytes();
     }
     private Map<String,Object> analyze(ProductCapture capture,byte[] image,boolean sheet){
