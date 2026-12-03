@@ -269,4 +269,4 @@ en0 直连验证线上页面、ZIP 完整性、哈希和匿名接口鉴权。与
 
 2026-12-02，复现旧版新增版型后共用总表。在隔离 Chromium 中从六档尺码的 A10 新增第二款，把副本的 S 码胸围从 66 改为 74.5 cm 并删除 3XL，保存刷新后 A10 仍有原来的六档，副本保留五档。验证了从第二款继续新增、复制空表，以及勾选颜色后的覆盖确认。颜色编辑区在 320、390、768、1024 和 1450 px 五种宽度下通过布局检查，三个主要操作按钮高 48 px。前端全量 815 项通过，合并现场源码后模板专项 30 项通过。后端定向测试 515 项通过，1 项真实 OSS 读写按配置跳过。隔离 MySQL 和浏览器均验证未填完的旧尺码草稿补齐后可正式保存。本次现场回执目录为 `/opt/heyi/dev/operations/style-chart-copy.JDBeTep4`。
 
-2026-12-03，菲律宾店真实上架验证。SWEET ME A10 同一商品包含 A10、A55 两个版型。TikTok 官方目录推荐女式 T 恤（601302），Listing Check 通过。Get Product 逐项核对 72 个唯一 SKU，每款 6 色、每色 6 码，创建后状态为待审核。此次原单复用了 20 张已生成的图片。原单回执位于 `/opt/heyi/dev/operations/a10-category-recovery.aoGlRbJ9/receipt-readback.log`。
+2026-12-03，菲律宾店真实上架验证。SWEET ME A10 同一商品包含 A10、A55 两个版型。TikTok 官方目录推荐女式 T 恤（601302），Listing Check 通过。Get Product 逐项核对 72 个唯一 SKU，每款 6 色、每色 6 码。平台创建后状态为 PENDING，审核通过后再次回查为 ACTIVATE，72 个商家编码均与唯一的平台 SKU 对应。此次原单复用了 20 张已生成的图片。最终回执位于 `/opt/heyi/dev/operations/a10-category-recovery.aoGlRbJ9/receipt-final-status.log`。
