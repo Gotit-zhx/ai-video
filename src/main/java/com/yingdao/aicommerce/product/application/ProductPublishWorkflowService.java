@@ -70,6 +70,8 @@ public class ProductPublishWorkflowService {
     @org.springframework.beans.factory.annotation.Autowired
     private ProductMainImageStyleService mainImageStyles;
     @org.springframework.beans.factory.annotation.Autowired
+    private CommerceSampleService printSamples;
+    @org.springframework.beans.factory.annotation.Autowired
     private com.yingdao.aicommerce.product.mapper.ProductCaptureSkuMapper captureSkus;
 
     public ProductPublishWorkflowService(ProductPublishWorkflowMapper workflowMapper,
@@ -196,6 +198,9 @@ public class ProductPublishWorkflowService {
                         ProductPublicationSkuNaming.style(body.get(ProductPublicationSkuNaming.FIELD)), objectMapper,
                         () -> captureTemplates.blankStyleSource(printTemplate, principal.organizationId(), archivedStyle,
                                 objectMapper.readTree(capture.getRawData()).path(ProductPrintProductionService.BLANK_STYLE_IMAGE).asText("")));
+                var sides = ProductPrintProductionService.PrintSideLayout.read(capture, objectMapper);
+                var sourceCapture = objectMapper.readTree(capture.getRawData()).path("printCaptureId").asText("");
+                printPlan = printPlan.withArtwork(sides, id -> printSamples.captureArtworkKey(principal.organizationId(), sourceCapture, id));
                 body.put(ProductPrintImagePlan.SNAPSHOT, objectMapper.convertValue(printPlan, new TypeReference<Map<String, Object>>() {}));
             }
         }

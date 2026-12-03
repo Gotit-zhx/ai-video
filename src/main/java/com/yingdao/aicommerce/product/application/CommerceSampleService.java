@@ -366,6 +366,33 @@ public class CommerceSampleService {
     """, json.writeValueAsString(refusal), id, user.organizationId(), user.userId(), model);
  }
 
+ /** Resolve a selected extraction through the frozen source capture, using only saved result bytes. */
+ String captureArtworkKey(String org, String captureId, String resultId) {
+  var rows = db.queryForList("""
+      SELECT art.storage_key, CASE WHEN art.storage_key IS NULL AND art.status='RESULT_RECEIVED'
+          THEN JSON_UNQUOTE(JSON_EXTRACT(art.result_json,'$.artifact.dataBase64')) END AS pending_image
+      FROM commerce_sample_previews art JOIN commerce_sample_previews source ON source.id=art.parent_id
+          AND source.organization_id=art.organization_id AND source.created_by=art.created_by
+      WHERE art.organization_id=? AND art.id=? AND art.asset_kind='PRINT_EXTRACT'
+          AND art.status IN ('READY','RESULT_RECEIVED') AND art.request_key LIKE 'capture-v2-art-%'
+          AND source.asset_kind='PRODUCT_IMAGE' AND source.request_key LIKE 'capture-v2-src-%'
+          AND LOCATE(CONCAT('来源采集商品 ', ?, ' / '), source.prompt)=1
+      """, org, resultId, captureId);
+  if (rows.size() != 1) throw error(HttpStatus.CONFLICT,"找不到此商品已确认的印花原稿，请重新选择印花");
+  var result = rows.getFirst();
+  if (result.get("storage_key") instanceof String key && !key.isBlank()) return key;
+  if (!(result.get("pending_image") instanceof String inline) || inline.length() > 12_000_000)
+   throw error(HttpStatus.CONFLICT,"原印花尚未归档，请先保存提取结果");
+  byte[] bytes;
+  try {
+   bytes = Base64.getDecoder().decode(inline);
+   CommerceTransparentArtworkPolicy.requireNative(bytes);
+  } catch (IllegalArgumentException invalid) {
+   throw error(HttpStatus.CONFLICT,"原稿未通过透明印花校验，请重新选择提取结果");
+  }
+  return archive.store(org, bytes).storageKey();
+ }
+
  private Map<String,Object> captureResultRow(String id, PlatformPrincipal user) {
   var saved = row(id, user);
   if (!Objects.toString(saved.get("request_key"), "").startsWith("capture-v2-art-")

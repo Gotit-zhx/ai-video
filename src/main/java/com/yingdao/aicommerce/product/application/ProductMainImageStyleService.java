@@ -200,6 +200,11 @@ public class ProductMainImageStyleService {
                 if (Objects.equals(front.get("storage_key"), front.get("source_key"))
                         || Objects.equals(back.get("storage_key"), back.get("source_key")))
                     throw new IllegalArgumentException("图片模型原样返回了排版参考图");
+                for (var face : List.of(front, back)) {
+                    if (ProductPrintImagePlan.FLATLAY_ART.equals(face.get("size"))
+                            && Objects.equals(face.get("storage_key"), face.get("reference_key")))
+                        throw new IllegalArgumentException("图片模型原样返回了印花原稿");
+                }
                 sheet = ProductPrintFaceSheet.composeGarments(left, right);
             } catch (IllegalArgumentException invalid) {
                 String reason = "正反面规格图未通过平铺检查：" + invalid.getMessage();
@@ -498,6 +503,7 @@ public class ProductMainImageStyleService {
             ModelConfigService.RuntimeModelConnection model, List<CommerceDesignImageGateway.Reference> references) {
         String prompt = (String) job.get("prompt");
         String size = (String) job.get("size");
+        if (ProductPrintImagePlan.FLATLAY_ART.equals(size)) return gateway.generateSkuFlatlay(prompt, attemptId, model, references);
         if (ProductPrintImagePlan.FLATLAY_FACE.equals(size)) return gateway.generateSkuFlatlay(prompt, attemptId, model, references.getFirst());
         if (PRINT_COMPOSITION.equals(size)) return gateway.generatePrintListingMockup(prompt, attemptId, model, references.getFirst());
         if (size.startsWith(ProductPrintImagePlan.POSTER_PREFIX)) {
