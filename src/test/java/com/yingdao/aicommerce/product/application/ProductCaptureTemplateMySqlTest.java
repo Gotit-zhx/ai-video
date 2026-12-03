@@ -153,6 +153,33 @@ class ProductCaptureTemplateMySqlTest {
         assertEquals(result.version(),service.save(id, clear, owner).version());
     }
 
+    @Test void masterChartIsIndependentAndSurvivesOlderEditorsAndStyleRemoval() {
+        String id = UUID.randomUUID().toString();
+        String image = upload();
+        var small = new ProductCaptureTemplateService.Size(UUID.randomUUID().toString(), "S", "S", null, null, null, null);
+        var large = new ProductCaptureTemplateService.Size(UUID.randomUUID().toString(), "L", "L", null, null, null, null);
+        var white = new ProductCaptureTemplateService.Color(UUID.randomUUID().toString(), "白色", "#fff", "WH", List.of(small));
+        var first = new ProductCaptureTemplateService.Variant(UUID.randomUUID().toString(), "圆领", image, List.of(white), "A01", List.of(small));
+        var second = new ProductCaptureTemplateService.Variant(UUID.randomUUID().toString(), "斜肩", image, List.of(white), "A02");
+        var styles = List.of(first, second);
+        var legacy = service.save(id, new ProductCaptureTemplateService.Save(0,"上衣","",styles),owner);
+        assertEquals(List.of(), legacy.masterSizes());
+        var changed = new ProductCaptureTemplateService.Save(legacy.version(),"上衣","",styles,true,List.of(),null,List.of(large));
+        var draft = service.save(id, changed, owner);
+        assertEquals(draft, service.save(id, changed, owner));
+        assertEquals(List.of(large), service.get(id,owner).masterSizes());
+        assertEquals(List.of(), service.requirePrintBase(id,owner).masterSizes());
+        var oldEditor = new ProductCaptureTemplateService.Save(draft.version(),"上衣","",List.of(second),false,List.of(first.id()));
+        var published = service.save(id, oldEditor, owner);
+        assertEquals(List.of(large), service.get(id,owner).masterSizes());
+        assertEquals(List.of(small), published.variants().getFirst().colors().getFirst().sizes());
+        assertTrue(published.variants().getFirst().sizes().isEmpty());
+        var clear = new ProductCaptureTemplateService.Save(published.version(),"上衣","",List.of(second),false,List.of(),null,List.of());
+        service.save(id,clear,owner);
+        assertEquals(List.of(), service.get(id,owner).masterSizes());
+        assertEquals(List.of(small), service.get(id,owner).variants().getFirst().colors().getFirst().sizes());
+    }
+
     @Test void savesIndependentColorSizesAndPreservesThemOnOlderClientWrites() {
         String id = UUID.randomUUID().toString();
         String image = upload();

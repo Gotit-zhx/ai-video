@@ -40,7 +40,12 @@ public class ProductCaptureTemplateService {
     public record Variant(String id, String name, String imageId, List<Color> colors, String styleCode,
                           @JsonInclude(JsonInclude.Include.NON_EMPTY) List<Size> sizes,
                           @JsonInclude(JsonInclude.Include.NON_EMPTY) List<ProductPrintListingProfile> listingProfiles,
-                          @JsonInclude(JsonInclude.Include.NON_EMPTY) Map<String, String> fixedAttributes) {
+                          @JsonInclude(JsonInclude.Include.NON_EMPTY) Map<String, String> fixedAttributes,
+                          @JsonInclude(JsonInclude.Include.NON_EMPTY) List<Size> masterSizes) {
+        public Variant(String id, String name, String imageId, List<Color> colors, String styleCode,
+                       List<Size> sizes, List<ProductPrintListingProfile> listingProfiles, Map<String, String> fixedAttributes) {
+            this(id, name, imageId, colors, styleCode, sizes, listingProfiles, fixedAttributes, null);
+        }
         public Variant(String id, String name, String imageId, List<Color> colors, String styleCode,
                        List<Size> sizes, List<ProductPrintListingProfile> listingProfiles) {
             this(id, name, imageId, colors, styleCode, sizes, listingProfiles, null);
@@ -53,7 +58,11 @@ public class ProductCaptureTemplateService {
         }
     }
     public record Save(long version, String name, String description, List<Variant> variants, boolean draft,
-                       List<String> removedVariantIds, Map<String, String> fixedAttributes) {
+                       List<String> removedVariantIds, Map<String, String> fixedAttributes, List<Size> masterSizes) {
+        public Save(long version, String name, String description, List<Variant> variants, boolean draft,
+                    List<String> removedVariantIds, Map<String, String> fixedAttributes) {
+            this(version, name, description, variants, draft, removedVariantIds, fixedAttributes, null);
+        }
         public Save(long version, String name, String description, List<Variant> variants, boolean draft,
                     List<String> removedVariantIds) {
             this(version, name, description, variants, draft, removedVariantIds, null);
@@ -76,7 +85,11 @@ public class ProductCaptureTemplateService {
         }
     }
     public record View(String id, long version, String name, String description, List<VariantView> variants,
-                       boolean draft, Map<String, String> fixedAttributes) {
+                       boolean draft, Map<String, String> fixedAttributes, List<Size> masterSizes) {
+        public View(String id, long version, String name, String description, List<VariantView> variants,
+                    boolean draft, Map<String, String> fixedAttributes) {
+            this(id, version, name, description, variants, draft, fixedAttributes, List.of());
+        }
         public View(String id, long version, String name, String description, List<VariantView> variants, boolean draft) {
             this(id, version, name, description, variants, draft, Map.of());
         }
@@ -204,7 +217,9 @@ public class ProductCaptureTemplateService {
             Variant previous = byId.get(v.id());
             return previous == null ? v : preserveVariantFields(v, previous);
         }).toList();
-        return new Save(input.version(), input.name(), input.description(), merged, input.draft(), input.removedVariantIds(), fixed);
+        var master = input.masterSizes();
+        if (master == null && !stored.isEmpty()) master = stored.getFirst().masterSizes();
+        return new Save(input.version(), input.name(), input.description(), merged, input.draft(), input.removedVariantIds(), fixed, master);
     }
 
     private static boolean hasUnspecifiedFields(Variant v) {
@@ -277,6 +292,7 @@ public class ProductCaptureTemplateService {
         if (input.variants() == null || input.variants().isEmpty() || input.variants().size() > 30)
             throw bad("每个模板支持 1 至 30 个版型");
         var fixed = ProductPrintListingProfile.normalizeFixedAttributes(input.fixedAttributes());
+        var master = normalizeSizes(input.masterSizes(), required);
         Set<String> variantIds = new HashSet<>(), styleCodes = new HashSet<>(), styleNames = new HashSet<>();
         List<Variant> variants = new ArrayList<>();
         for (Variant v : input.variants()) {
@@ -313,9 +329,9 @@ public class ProductCaptureTemplateService {
                 throw bad("同一模板的版型共用上架资料，请在模板顶部填写");
             variants.add(new Variant(v.id(), variantName, imageId.isEmpty() ? null : imageId, List.copyOf(colors), styleCode,
                     normalizeSizes(v.sizes(), required), variants.isEmpty() ? profiles : List.of(),
-                    variants.isEmpty() ? fixed : null));
+                    variants.isEmpty() ? fixed : null, variants.isEmpty() ? master : null));
         }
-        return new Save(input.version(), name, description, List.copyOf(variants), input.draft(), input.removedVariantIds(), fixed);
+        return new Save(input.version(), name, description, List.copyOf(variants), input.draft(), input.removedVariantIds(), fixed, master);
     }
     static List<Size> normalizeSizes(List<Size> sizes, boolean required) {
         if (sizes == null || sizes.isEmpty()) return List.of();
@@ -364,7 +380,8 @@ public class ProductCaptureTemplateService {
         return new View((String) row.get("id"), ((Number) row.get("version")).longValue(),
                 draft == null ? (String) row.get("name") : draft.name(),
                 draft == null ? (String) row.get("description") : draft.description(), result, draft != null,
-                variants.isEmpty() || variants.getFirst().fixedAttributes() == null ? Map.of() : variants.getFirst().fixedAttributes());
+                variants.isEmpty() || variants.getFirst().fixedAttributes() == null ? Map.of() : variants.getFirst().fixedAttributes(),
+                variants.isEmpty() || variants.getFirst().masterSizes() == null ? List.of() : variants.getFirst().masterSizes());
     }
     private Image imageView(Map<String, Object> row) {
         String id = (String) row.get("id");

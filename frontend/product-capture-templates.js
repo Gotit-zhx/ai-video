@@ -4,7 +4,7 @@
   if (!root) return;
   const $ = id => root.querySelector('#ct-' + id);
   const all = selector => root.querySelectorAll(selector);
-  const icons = {plus:'M12 5v14M5 12h14',check:'m5 12 4 4L19 6',search:'m21 21-5-5M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0',info:'M12 11v6M12 7h.01M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0',layers:'m12 3 10 6-10 6L2 9l10-6M2 13l10 6 10-6M2 17l10 6 10-6',upload:'M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5',pipette:'m14 5 5 5M3 21l3-1 12-12-4-4L2 16v4h4M14 4l2-2 6 6-2 2',close:'m6 6 12 12M6 18 18 6',lock:'M6 10V7a6 6 0 0 1 12 0v3M4 10h16v12H4zM12 15v3'};
+  const icons = {chevronDown:'m6 9 6 6 6-6',plus:'M12 5v14M5 12h14',check:'m5 12 4 4L19 6',search:'m21 21-5-5M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0',info:'M12 11v6M12 7h.01M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0',layers:'m12 3 10 6-10 6L2 9l10-6M2 13l10 6 10-6M2 17l10 6 10-6',upload:'M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5',pipette:'m14 5 5 5M3 21l3-1 12-12-4-4L2 16v4h4M14 4l2-2 6 6-2 2',close:'m6 6 12 12M6 18 18 6',lock:'M6 10V7a6 6 0 0 1 12 0v3M4 10h16v12H4zM12 15v3'};
   const icon = (name) => `<svg class="ct-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="${icons[name] || icons.layers}"/></svg>`;
   all('[data-icon]').forEach((el) => el.outerHTML = icon(el.dataset.icon));
   const uid = () => crypto.randomUUID();
@@ -25,7 +25,7 @@
   ];
   const selectedListingSites = new Map();
   const variant = (name='',image='',filename='',sample=false) => ({id:uid(),name,image,filename,sample,styleCode:'',colors:[color('','')],sizes:[],listingProfiles:[]});
-  const newTemplate = () => ({id:uid(),name:'',description:'',variants:[variant()]});
+  const newTemplate = () => ({id:uid(),name:'',description:'',masterSizes:[],variants:[variant()]});
   let templates = [newTemplate()];
   let selected = templates[0].id, toastTimer, picking = null;
   const edits = new Map(), controllers = new Set();
@@ -45,7 +45,7 @@
     upload:file=>{const body=new FormData();body.append('file',file);return request(`${endpoint}/images`,{method:'POST',body});},
     save:(template,draft)=>request(`${endpoint}/${encodeURIComponent(template.id)}`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({
       version:template.version||0,draft,name:template.name,description:template.description,
-      fixedAttributes:template.fixedAttributes || {},
+      fixedAttributes:template.fixedAttributes || {}, masterSizes:template.masterSizes || [],
       removedVariantIds:(template.savedStyleIds || []).filter(id => !template.variants.some(style => style.id === id)),
       variants: template.variants.map(v => ({
         id: v.id, name: v.name, imageId: v.imageId, styleCode: v.styleCode,
@@ -60,7 +60,9 @@
   let canEdit=false, ready=false, busy=false, loaded=0, total=0;
   function lockControls(){
     all('.ct-editor input, .ct-editor select, .ct-editor button').forEach(node => {
-      if (node.matches('.ct-size-open, #ct-size-close')) {
+      if (sizeSession?.saving && sizeDialog.contains(node)) {
+        node.disabled = true;
+      } else if (node.matches('.ct-size-open, #ct-size-close')) {
         node.disabled = node.matches('.ct-size-open') && (busy || !ready);
       } else if (!node.closest('.ct-settings-section') && !node.matches('[data-ct-listing-platform], [data-ct-listing-site-navigation]')) {
         node.disabled = busy || !canEdit || node.dataset.loading === 'true' || node.dataset.unavailable === 'true';
@@ -75,6 +77,7 @@
   const current = () => templates.find(t => t.id === selected);
   const selectedStyles = new Map();
   const sizeDialog = $('size-dialog');
+  let sizeSession = null;
   const active = () => current().variants.find(style => style.id === selectedStyles.get(selected)) || current().variants[0];
 
 
@@ -199,10 +202,16 @@
   }
   function normalize(value){const hex=value.trim().replace(/^#/,'');if(/^[a-f\d]{3}$/i.test(hex))return '#'+hex.split('').map(c=>c+c).join('').toUpperCase();return /^[a-f\d]{6}$/i.test(hex)?'#'+hex.toUpperCase():null;}
   function drawPalette(){const v=active();$('color-count').textContent=`(${v.colors.length})`;$('palette').replaceChildren();v.colors.filter(c=>normalize(c.hex)).forEach(c=>{const swatch=el('span','palette-chip');swatch.style.backgroundColor=c.hex;swatch.title=`${c.name} ${c.hex}`;$('palette').append(swatch);});drawList();lockControls();}
+  const bulkSizes = $('size-bulk');
+  bulkSizes.onclick = () => {
+    if (canEdit && ready && !busy) openSizeDialog(null, -1, bulkSizes, true);
+  };
+
   function drawColors(){
     const container=$('colors');
     closeSizeDialog();
     container.replaceChildren();const v=active();
+    bulkSizes.hidden = !canEdit;
     v.colors.forEach((c,i)=>{const row=el('div','color-row');const swatch=el('input');swatch.type='color';swatch.value=c.hex||'#FFFFFF';swatch.setAttribute('aria-label',`选择第 ${i+1} 个颜色`);
       const name=el('input');name.value=c.name;name.placeholder='颜色名称';name.maxLength=24;name.setAttribute('aria-label',`第 ${i+1} 个颜色名称`);
       const code=el('input');code.value=c.colorCode||'';code.placeholder='如：BK';code.maxLength=16;code.spellcheck=false;code.setAttribute('aria-label',`第 ${i+1} 个颜色编码`);
@@ -212,7 +221,7 @@
       const update=(value)=>{const valid=normalize(value);error.hidden=!!valid;hex.setAttribute('aria-invalid',String(!valid));c.hex=valid||value;if(valid)swatch.value=valid;changed();drawPalette();return valid;};
       swatch.oninput=()=>{hex.value=swatch.value.toUpperCase();update(hex.value);};name.oninput = () => {
         c.name = name.value;
-        sizesButton.setAttribute('aria-label', colorName(c, i) + ' · ' + sizesButton.textContent);
+        labelSizeButton();
         changed(); drawPalette();
       };hex.oninput=()=>update(hex.value);hex.onblur=()=>{const valid=normalize(hex.value);if(valid)hex.value=valid;};
       const pick=el('button');pick.type='button';pick.innerHTML=icon('pipette');pick.title='从屏幕取色';pick.setAttribute('aria-label',`为第 ${i+1} 个颜色取色`);pick.onclick=async()=>{
@@ -222,10 +231,15 @@
       const remove=el('button');remove.type='button';remove.innerHTML=icon('close');remove.title='删除颜色';remove.setAttribute('aria-label',`删除第 ${i+1} 个颜色`);remove.onclick=()=>{v.colors=v.colors.filter(item=>item.id!==c.id);changed();drawColors();};
       row.append(swatch,name,code,hex,pick,remove,error);
       const item = el('div', 'color-item');
-      const sizesButton = el('button', 'text-button size-open', canEdit ? '配置尺码' : '查看尺码');
+      const sizesButton = el('button', 'text-button size-open');
+      sizesButton.innerHTML = icon('chevronDown');
       sizesButton.type = 'button';
       sizesButton.dataset.colorId = c.id;
-      sizesButton.setAttribute('aria-label', colorName(c, i) + ' · ' + sizesButton.textContent);
+      function labelSizeButton() {
+        sizesButton.title = colorName(c, i) + ' · ' + (canEdit ? '配置尺码' : '查看尺码');
+        sizesButton.setAttribute('aria-label', sizesButton.title);
+      }
+      labelSizeButton();
       sizesButton.setAttribute('aria-haspopup', 'dialog');
       sizesButton.setAttribute('aria-controls', sizeDialog.id);
       sizesButton.onclick = () => openSizeDialog(c, i, sizesButton);
@@ -285,9 +299,28 @@
     return {ready, drafts};
   }
 
+  function sameSizeChart(left, right) {
+    return left.length === right.length && left.every((row, index) => {
+      const other = right[index];
+      return row.name.trim() === other.name.trim()
+        && sizeIdentity(row).code === sizeIdentity(other).code
+        && sizeFields.slice(2).every(([key]) => Number(row[key] || 0) === Number(other[key] || 0));
+    });
+  }
+
   function clearClosedSizeDialog() {
     if (sizeDialog.open) return;
+    sizeSession = null;
+    $('size-save').onclick = null;
+    $('size-save').hidden = true;
+    $('size-save').textContent = '保存';
     $('size-content').replaceChildren();
+    $('size-content').hidden = false;
+    $('size-review').hidden = true;
+    $('size-overwrites').replaceChildren();
+    $('size-additions').replaceChildren();
+    $('size-back').onclick = null;
+    $('size-confirm').onclick = null;
     $('size-title').textContent = '';
     $('size-feedback').hidden = true;
     $('size-feedback').textContent = '';
@@ -297,16 +330,25 @@
     clearClosedSizeDialog();
   }
   sizeDialog.onclose = clearClosedSizeDialog;
-  $('size-close').onclick = closeSizeDialog;
+  $('size-close').onclick = () => { if (!sizeSession?.saving) closeSizeDialog(); };
   sizeDialog.oncancel = event => {
     event.preventDefault();
-    closeSizeDialog();
+    if (sizeSession?.saving) return;
+    if (!$('size-review').hidden) $('size-back').click();
+    else closeSizeDialog();
   };
 
-  function openSizeDialog(color, index, opener) {
+  function openSizeDialog(color, index, opener, bulk = false) {
     if (busy || !ready || sizeDialog.open) return;
+    const template = current();
+    const original = bulk ? template.masterSizes || [] : color.sizes;
+    const draftSizes = original.map(row => ({...row}));
+    const session = {saving: false};
+    sizeSession = session;
+    const save = $('size-save');
+    save.hidden = !canEdit;
     const content = $('size-content');
-    $('size-title').textContent = colorName(color, index) + ' · 尺码';
+    $('size-title').textContent = bulk ? '尺码总配置' : colorName(color, index) + ' · 尺码';
     const sizeCount = el('p', 'size-summary');
     const toolbar = el('div', 'size-toolbar');
     const add = el('button', 'text-button', '添加尺码');
@@ -316,9 +358,7 @@
     const picker = el('details', 'size-copy');
     const choices = el('div', 'size-choices');
     const note = el('p', 'listing-note');
-    const copy = el('button', 'text-button', '复制尺码');
-    copy.type = 'button';
-    picker.append(el('summary', '', '复制到…'), choices, note, copy);
+    picker.append(el('summary', '', bulk ? '应用到颜色' : '复制到…'), choices, note);
 
     function checkbox(value, caption) {
       const label = el('label');
@@ -330,14 +370,18 @@
       return input;
     }
 
-    const allColors = checkbox('all', '所有其他颜色');
+    const allColors = checkbox('all', bulk ? '所有颜色' : '所有其他颜色');
     const targets = new Map();
     active().colors.forEach((other, position) => {
       if (other !== color) targets.set(other, checkbox(other.id, colorName(other, position)));
     });
+    // Reuse assigned IDs when the server saved the previous request but its response was lost.
+    const copyIds = new Map();
     const selectedColors = () => [...targets.keys()].filter(item => targets.get(item).checked);
     const updateCopy = () => {
-      picker.hidden = !canEdit || !targets.size || !sizeChart(color.sizes).ready.length;
+      const wasHidden = picker.hidden;
+      picker.hidden = !canEdit || !targets.size || !sizeChart(draftSizes).ready.length;
+      if (bulk && wasHidden && !picker.hidden) picker.open = true;
       if (picker.hidden) {
         picker.open = false;
         for (const input of targets.values()) input.checked = false;
@@ -345,14 +389,9 @@
       const selected = selectedColors();
       allColors.checked = selected.length > 0 && selected.length === targets.size;
       allColors.indeterminate = selected.length > 0 && !allColors.checked;
-      copy.dataset.unavailable = String(!selected.length);
-      copy.disabled = busy || !canEdit || !selected.length;
-      const charts = selected.map(item => sizeChart(item.sizes));
-      const messages = [];
-      if (charts.some(chart => chart.ready.length)) messages.push('目标颜色已有尺码，复制会覆盖。');
-      if (charts.some(chart => chart.drafts.length)) messages.push('未填完的尺码会保留。');
-      note.textContent = messages.join('');
-      note.hidden = !messages.length;
+      if (!session.saving) save.textContent = !selected.length ? '保存' : bulk ? '应用' : '保存并应用';
+      note.textContent = '所选颜色未填完的尺码会保留。';
+      note.hidden = !selected.some(item => sizeChart(item.sizes).drafts.length);
     };
     choices.onchange = event => {
       if (event.target === allColors) {
@@ -361,45 +400,98 @@
       updateCopy();
     };
     picker.ontoggle = updateCopy;
-    copy.onclick = () => {
-      const destinations = selectedColors();
-      const rows = sizeChart(color.sizes).ready;
-      if (!canEdit || busy || !destinations.length || !rows.length) return;
-      const copies = [];
-      for (const item of destinations) {
-        const {drafts} = sizeChart(item.sizes);
-        const next = [...rows.map(row => ({...row, id: uid()})), ...drafts];
+    const review = $('size-review');
+    const confirm = $('size-confirm');
+    function editSizes() {
+      review.hidden = true;
+      content.hidden = false;
+      save.hidden = !canEdit;
+      confirm.onclick = null;
+      updateCopy();
+    }
+    $('size-back').onclick = () => {
+      if (session.saving) return;
+      editSizes();
+      save.focus();
+    };
+    function buildChanges() {
+      const changes = new Map(), overwrites = [], additions = [];
+      const sourceChanged = JSON.stringify(draftSizes) !== JSON.stringify(original);
+      if (sourceChanged && !bulk) changes.set(color, draftSizes);
+      const masterSizes = sourceChanged && bulk ? draftSizes : undefined;
+      const source = sizeChart(draftSizes).ready;
+      for (const target of selectedColors()) {
+        const {ready, drafts} = sizeChart(target.sizes);
+        if (sameSizeChart(ready, source)) continue;
+        if (!copyIds.has(target)) copyIds.set(target, new Map());
+        const ids = copyIds.get(target);
+        const copies = source.map(row => {
+          if (!ids.has(row.id)) ids.set(row.id, uid());
+          return {...row, id: ids.get(row.id)};
+        });
+        const next = [...copies, ...drafts];
         if (next.length > 30) {
           toast('复制后将超过 30 个尺码，请先处理未填完的尺码');
           return;
         }
-        if (sizeChart(next).ready.length !== rows.length) {
+        if (sizeChart(next).ready.length !== source.length) {
           toast('目标颜色的草稿中有同名或同编码尺码，请先处理');
           return;
         }
-        copies.push([item, next]);
+        changes.set(target, next);
+        (ready.length ? overwrites : additions).push(targets.get(target).parentElement.textContent);
       }
-      for (const [item, next] of copies) item.sizes = next;
-      changed();
-      for (const input of targets.values()) input.checked = false;
-      picker.open = false;
-      updateCopy();
-      picker.querySelector('summary').focus();
-      toast(`已复制尺码到 ${destinations.length} 个颜色`);
+      return {changes, masterSizes, overwrites, additions};
+    }
+    async function persist(plan) {
+      if (session.saving || sizeSession !== session) return;
+      session.saving = true;
+      (review.hidden ? save : confirm).textContent = '保存中…';
+      lockControls();
+      try {
+        await saveTemplate(template, plan.changes, plan.masterSizes);
+        if (sizeSession === session) closeSizeDialog();
+      } catch (error) {
+        if (sizeSession === session && error.name !== 'AbortError') {
+          editSizes();
+          toast(error.message);
+        }
+      } finally {
+        if (sizeSession === session) {
+          session.saving = false;
+          updateCopy();
+          lockControls();
+        }
+      }
+    }
+    save.onclick = () => {
+      if (!canEdit || busy || session.saving || sizeSession !== session || !review.hidden) return;
+      const plan = buildChanges();
+      if (!plan) return;
+      if (!plan.overwrites.length && !plan.additions.length) return persist(plan);
+      for (const [list, names] of [[$('size-overwrites'), plan.overwrites], [$('size-additions'), plan.additions]]) {
+        list.parentElement.hidden = !names.length;
+        list.replaceChildren(...names.map(name => el('li', '', name)));
+      }
+      confirm.textContent = plan.overwrites.length ? '确认覆盖' : '确认应用';
+      confirm.onclick = () => persist(plan);
+      content.hidden = true;
+      save.hidden = true;
+      review.hidden = false;
+      $('size-back').focus();
     };
     add.onclick = () => {
       if (!canEdit || busy) return;
-      if (color.sizes.length >= 30) { toast('每个颜色最多配置 30 个尺码'); return; }
-      color.sizes.push({id: uid(), name: '', sizeCode: ''});
-      changed();
+      if (draftSizes.length >= 30) { toast('每个颜色最多配置 30 个尺码'); return; }
+      draftSizes.push({id: uid(), name: '', sizeCode: ''});
       render();
       rows.lastElementChild.querySelector('input').focus();
     };
     const updateSummary = () => {
-      const named = sizeChart(color.sizes).ready;
+      const named = sizeChart(draftSizes).ready;
       const codes = named.slice(0, 6).map(row => row.sizeCode?.trim() || row.name.trim());
-      const pending = color.sizes.length - named.length;
-      const parts = [color.sizes.length ? `尺码（${named.length}）` : '配置尺码'];
+      const pending = draftSizes.length - named.length;
+      const parts = [draftSizes.length ? `尺码（${named.length}）` : '配置尺码'];
       if (named.length) parts.push(codes.join('、') + (named.length > codes.length ? '…' : ''));
       if (pending) parts.push(`${pending} 行待填写`);
       sizeCount.textContent = parts.join(' · ');
@@ -410,8 +502,9 @@
     };
     const render = () => {
       update();
-      drawSizes(color.sizes, rows, add, render, update);
+      drawSizes(draftSizes, rows, add, render, update);
     };
+    picker.open = bulk;
     toolbar.append(add, picker);
     content.replaceChildren(sizeCount, toolbar, rows);
     render();
@@ -458,7 +551,6 @@
           }
           size[key] = placeholder ? input.value : input.value === '' ? null : input.valueAsNumber;
           updateSummary();
-          changed();
         };
         label.append(input);
         row.append(label);
@@ -471,7 +563,6 @@
       remove.setAttribute('aria-label', `删除第 ${index + 1} 个尺码`);
       remove.onclick = () => {
         sizes.splice(index, 1);
-        changed();
         render();
         (container.children[index]?.querySelector('input') || add).focus();
       };
@@ -690,7 +781,8 @@
   document.addEventListener('keydown',e=>{if(e.key==='Escape'&&picking)drawVariant();});
   function complete(template) {
     const styles = template.variants;
-    if (!template.name.trim() || !styles.length) return false;
+    const master = template.masterSizes || [];
+    if (!template.name.trim() || !styles.length || sizeChart(master).ready.length !== master.length) return false;
     const keys = field => new Set(styles.map(v => (v[field] || '').trim().toUpperCase()));
     return keys('name').size === styles.length && keys('styleCode').size === styles.length && styles.every(completeStyle);
   }
@@ -708,23 +800,34 @@
     }
     return true;
   }
-  async function saveTemplate(template) {
+  async function saveTemplate(template, sizeChanges, masterSizes) {
     if (!canEdit || !ready || !templates.includes(template)) throw new Error('当前款式不可保存');
     const state = editState(template);
     clearTimeout(state.timer);
     state.timer = null;
     if (state.pending) {
       await state.pending;
-      return saveTemplate(template);
+      return saveTemplate(template, sizeChanges, masterSizes);
     }
-    if (template.version && state.revision === state.saved) return;
+    if (template.version && state.revision === state.saved && !sizeChanges?.size && masterSizes === undefined) return;
     const ticket = generation, revision = state.revision;
     saveStatus(template, '保存中…');
-    const pending = transport.save(template, !complete(template));
+    // Write the modal draft with the latest page edits. Publish its sizes locally only on success.
+    const snapshot = sizeChanges?.size || masterSizes !== undefined ? {
+      ...template,
+      masterSizes: masterSizes ?? template.masterSizes,
+      variants: template.variants.map(style => ({
+        ...style,
+        colors: style.colors.map(color => sizeChanges.has(color) ? {...color, sizes: sizeChanges.get(color)} : color)
+      }))
+    } : template;
+    const pending = transport.save(snapshot, !complete(snapshot));
     state.pending = pending;
     lockControls();
     try {
       const saved = await pending;
+      if (sizeChanges) for (const [color, sizes] of sizeChanges) color.sizes = sizes;
+      if (masterSizes !== undefined) template.masterSizes = masterSizes;
       template.savedStyleIds = saved.variants.map(style => style.id);
       template.version = saved.version;
       template.draft = saved.draft;
@@ -734,8 +837,9 @@
       drawList();
     } catch (error) {
       if (ticket === generation) {
-        saveStatus(template, '保存失败，请重试');
-        if (error.name !== 'AbortError') toast(error.message);
+        const pageAlreadySaved = sizeChanges && template.version && state.revision === state.saved;
+        saveStatus(template, pageAlreadySaved ? settledStatus(template) : '保存失败，请重试');
+        if (!sizeChanges && error.name !== 'AbortError') toast(error.message);
       }
       throw error;
     } finally {
@@ -748,6 +852,7 @@
     const page=await transport.list(loaded);total=page.total;loaded+=page.items.length;
     for (const item of page.items) {
       if (templates.some(template => template.id === item.id)) continue;
+      item.masterSizes ??= [];
       item.savedStyleIds = item.variants.map(style => style.id);
       for (const style of item.variants) {
         for (const color of style.colors) color.sizes ??= (style.sizes || []).map(size => ({...size}));
