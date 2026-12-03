@@ -216,6 +216,7 @@ class ProductCaptureTemplateMySqlTest {
             assertEquals(28 + i, size.sleeveCm().intValueExact());
         }
         assertEquals(opened.masterSizes(), service.get(id,owner).masterSizes());
+        assertEquals(opened.masterSizes(), opened.variants().getFirst().styleMasterSizes());
         assertEquals(before, db.queryForMap(select,id));
 
         var five = opened.masterSizes().subList(0,5);
@@ -241,6 +242,7 @@ class ProductCaptureTemplateMySqlTest {
         db.update("UPDATE product_capture_templates SET content_json=JSON_REMOVE(content_json,'$[0].masterSizes') WHERE id=?",id);
         var opened = service.get(id,owner);
         var master = opened.masterSizes();
+        assertTrue(opened.variants().stream().allMatch(v -> master.equals(v.styleMasterSizes())));
         assertEquals(List.of("S","M"),master.stream().map(ProductCaptureTemplateService.Size::sizeCode).toList());
         assertNull(master.getFirst().chestCm());
         assertEquals(48,master.getFirst().lengthCm().intValueExact());
@@ -252,6 +254,76 @@ class ProductCaptureTemplateMySqlTest {
         // Older clients omit the master field even when removing the style that supplied the M row.
         service.save(id,new ProductCaptureTemplateService.Save(opened.version(),"改名","",List.of(first),false,List.of(second.id())),owner);
         assertEquals(master,service.get(id,owner).masterSizes());
+    }
+
+    @Test void keepsIndependentStyleMasterChartsAcrossDraftsReorderingAndOldEditorSaves() {
+        String id = UUID.randomUUID().toString(), image = upload();
+        var small = new ProductCaptureTemplateService.Size(UUID.randomUUID().toString(), "Small", "S",
+                BigDecimal.valueOf(66), BigDecimal.valueOf(48), BigDecimal.valueOf(28), BigDecimal.valueOf(28));
+        var large = new ProductCaptureTemplateService.Size(UUID.randomUUID().toString(), "Large", "L",
+                BigDecimal.valueOf(72), BigDecimal.valueOf(54), BigDecimal.valueOf(31), BigDecimal.valueOf(31));
+        var white = new ProductCaptureTemplateService.Color(UUID.randomUUID().toString(), "白色", "#FFFFFF", "WH", List.of(large));
+        var first = new ProductCaptureTemplateService.Variant(UUID.randomUUID().toString(), "圆领", image, List.of(white), "A01");
+        var second = new ProductCaptureTemplateService.Variant(UUID.randomUUID().toString(), "斜肩", image, List.of(white), "A02");
+        var legacyChart = List.of(small, large);
+        var legacy = service.save(id, new ProductCaptureTemplateService.Save(0, "上衣", "", List.of(first, second),
+                false, List.of(), null, legacyChart), owner);
+        assertTrue(legacy.variants().stream().allMatch(v -> legacyChart.equals(v.styleMasterSizes())));
+
+        var changed = new ProductCaptureTemplateService.Save(legacy.version(), "上衣", "",
+                List.of(withStyleChart(first, List.of(large)), withStyleChart(second, List.of())), true);
+        var draft = service.save(id, changed, owner);
+        assertEquals(draft, service.save(id, changed, owner));
+        var restored = service.get(id, owner);
+        assertEquals(List.of(large), restored.variants().getFirst().styleMasterSizes());
+        assertEquals(List.of(), restored.variants().getLast().styleMasterSizes());
+        assertEquals(legacyChart, restored.masterSizes());
+        assertEquals(legacy.variants(), service.requirePrintBase(id, owner).variants());
+
+        var reorder = new ProductCaptureTemplateService.Save(draft.version(), "上衣", "", List.of(second, first));
+        var reordered = service.save(id, reorder, owner);
+        assertEquals(reordered, service.save(id, reorder, owner));
+        assertEquals(List.of(), reordered.variants().getFirst().styleMasterSizes());
+        assertEquals(List.of(large), reordered.variants().getLast().styleMasterSizes());
+        assertTrue(reordered.variants().stream().allMatch(v -> v.sizes().isEmpty()));
+        assertTrue(reordered.variants().stream().allMatch(v -> v.colors().equals(List.of(white))));
+
+        var remove = new ProductCaptureTemplateService.Save(reordered.version(), "上衣", "",
+                List.of(first), false, List.of(second.id()));
+        service.save(id, remove, owner);
+        assertEquals(List.of(large), service.get(id, owner).variants().getFirst().styleMasterSizes());
+        assertEquals(legacyChart, service.get(id, owner).masterSizes());
+    }
+
+    private ProductCaptureTemplateService.Variant withStyleChart(ProductCaptureTemplateService.Variant v,
+                                                                  List<ProductCaptureTemplateService.Size> chart) {
+        return new ProductCaptureTemplateService.Variant(v.id(), v.name(), v.imageId(), v.colors(), v.styleCode(),
+                v.sizes(), v.listingProfiles(), null, null, chart);
+    }
+
+    @Test void canFinishLegacyDraftAfterRepairingEachIndependentStyleChart() {
+        String id = UUID.randomUUID().toString();
+        var first = value(0, "上衣", upload()).variants().getFirst();
+        var second = new ProductCaptureTemplateService.Variant(UUID.randomUUID().toString(), "斜肩", first.imageId(),
+                first.colors(), "A02");
+        var blank = new ProductCaptureTemplateService.Size(UUID.randomUUID().toString(), "", "", null, null, null, null);
+        var small = new ProductCaptureTemplateService.Size(blank.id(), "Small", "S", null, null, null, null);
+        var oldDraft = service.save(id, new ProductCaptureTemplateService.Save(0, "上衣", "", List.of(first, second),
+                true, List.of(), null, List.of(blank)), owner);
+        var repaired = withStyleChart(first, List.of(small));
+        var stillInherited = new ProductCaptureTemplateService.Save(oldDraft.version(), "上衣", "", List.of(repaired, second));
+        assertEquals(HttpStatus.BAD_REQUEST, assertThrows(BusinessException.class, () -> service.save(id, stillInherited, owner)).getStatus());
+        var stillIncomplete = new ProductCaptureTemplateService.Save(oldDraft.version(), "上衣", "",
+                List.of(repaired, withStyleChart(second, List.of(blank))));
+        assertEquals(HttpStatus.BAD_REQUEST, assertThrows(BusinessException.class, () -> service.save(id, stillIncomplete, owner)).getStatus());
+        var completed = new ProductCaptureTemplateService.Save(oldDraft.version(), "上衣", "",
+                List.of(repaired, withStyleChart(second, List.of())));
+        service.save(id, completed, owner);
+        var published = service.requirePrintBase(id, owner);
+        assertFalse(published.draft());
+        assertEquals(List.of(small), published.variants().getFirst().styleMasterSizes());
+        assertEquals(List.of(), published.variants().getLast().styleMasterSizes());
+        assertEquals(List.of(blank), published.masterSizes());
     }
 
     @Test void savesIndependentColorSizesAndPreservesThemOnOlderClientWrites() {

@@ -24,7 +24,7 @@
     ['sleeveLength', '袖长'], ['design', '设计（款式）'], ['design2', '设计（装饰）']
   ];
   const selectedListingSites = new Map();
-  const variant = (name='',image='',filename='',sample=false) => ({id:uid(),name,image,filename,sample,styleCode:'',colors:[color('','')],sizes:[],listingProfiles:[]});
+  const variant = (name='',image='',filename='',sample=false) => ({id:uid(),name,image,filename,sample,styleCode:'',colors:[color('','')],sizes:[],styleMasterSizes:[],listingProfiles:[]});
   const newTemplate = () => ({id:uid(),name:'',description:'',masterSizes:[],variants:[variant()]});
   let templates = [newTemplate()];
   let selected = templates[0].id, toastTimer, picking = null;
@@ -50,7 +50,7 @@
       variants: template.variants.map(v => ({
         id: v.id, name: v.name, imageId: v.imageId, styleCode: v.styleCode,
         colors: v.colors.map(c => ({id: c.id, name: c.name, hex: c.hex, colorCode: c.colorCode, sizes: c.sizes})),
-        sizes: v.sizes || [],
+        sizes: v.sizes || [], styleMasterSizes: v.styleMasterSizes,
         listingProfiles: (v.listingProfiles || []).map(profile => ({...profile,
           attributes: (profile.attributes || []).filter(attribute => attribute.id && attribute.values?.some(value => value.id || value.name))
         }))
@@ -156,7 +156,6 @@
     picker.replaceChildren(...styles.map((style, index) => new Option(styleLabel(style,index), style.id)));
     picker.value = selectedStyle.id;
     $('remove-style').hidden = styles.length === 1;
-    $('copy-style').title = '新增一个版型，沿用当前版型的颜色和尺码';
     const name = selectedStyle.name.trim().toUpperCase(), code = (selectedStyle.styleCode || '').trim().toUpperCase();
     const otherStyles = styles.filter(style => style !== selectedStyle);
     const nameConflict = !!name && otherStyles.some(style => style.name.trim().toUpperCase() === name);
@@ -167,13 +166,16 @@
     error.textContent = nameConflict ? '同一模板的版型名称不能重复' : codeConflict ? '同一模板的版型编码不能重复' : '';
     error.hidden = !error.textContent;
   }
-  function addStyle(copyColors) {
+  function addStyle(copyCurrent) {
     if (!canEdit || busy) return;
     const template = current();
     if (template.variants.length >= 30) { toast('每个模板最多配置 30 个版型'); return; }
     const next = variant();
-    if (copyColors) {
-      next.colors = active().colors.map(c => ({...c, id: uid(), sizes: c.sizes.map(size => ({...size, id: uid()}))}));
+    if (copyCurrent) {
+      const source = active();
+      const copySizes = rows => rows.map(row => ({...row, id: uid()}));
+      next.styleMasterSizes = copySizes(source.styleMasterSizes);
+      next.colors = source.colors.map(color => ({...color, id: uid(), sizes: copySizes(color.sizes)}));
     }
     template.variants.push(next);
     selectedStyles.set(template.id, next.id);
@@ -382,7 +384,8 @@
   function openMasterSizes() {
     if (busy || !ready || sizeDialog.open) return;
     const template = current();
-    const original = template.masterSizes || [];
+    const style = active();
+    const original = style.styleMasterSizes;
     const draftSizes = original.map(row => ({...row}));
     const session = {saving: false};
     sizeSession = session;
@@ -413,7 +416,7 @@
 
     const allColors = checkbox('all', '所有颜色');
     const targets = new Map();
-    active().colors.forEach((other, position) => {
+    style.colors.forEach((other, position) => {
       targets.set(other, checkbox(other.id, colorName(other, position)));
     });
     // Reuse assigned IDs when the server saved the previous request but its response was lost.
@@ -458,7 +461,7 @@
     function buildChanges() {
       const changes = new Map(), overwrites = [], additions = [];
       const sourceChanged = JSON.stringify(draftSizes) !== JSON.stringify(original);
-      const masterSizes = sourceChanged ? draftSizes : undefined;
+      const masterChange = sourceChanged ? {style, sizes: draftSizes} : null;
       const source = sizeChart(draftSizes).ready;
       for (const target of selectedColors()) {
         const {ready, drafts} = sizeChart(target.sizes);
@@ -481,7 +484,7 @@
         changes.set(target, next);
         (ready.length ? overwrites : additions).push(targets.get(target).parentElement.textContent);
       }
-      return {changes, masterSizes, overwrites, additions};
+      return {changes, masterChange, overwrites, additions};
     }
     async function persist(plan) {
       if (session.saving || sizeSession !== session) return;
@@ -489,7 +492,7 @@
       (review.hidden ? save : confirm).textContent = '保存中…';
       lockControls();
       try {
-        await saveTemplate(template, plan.changes, plan.masterSizes);
+        await saveTemplate(template, plan.changes, plan.masterChange);
         if (sizeSession === session) closeSizeDialog();
       } catch (error) {
         if (sizeSession === session && error.name !== 'AbortError') {
@@ -818,13 +821,13 @@
   document.addEventListener('keydown',e=>{if(e.key==='Escape'&&picking)drawVariant();});
   function complete(template) {
     const styles = template.variants;
-    const master = template.masterSizes || [];
-    if (!template.name.trim() || !styles.length || sizeChart(master).ready.length !== master.length) return false;
+    if (!template.name.trim() || !styles.length) return false;
     const keys = field => new Set(styles.map(v => (v[field] || '').trim().toUpperCase()));
     return keys('name').size === styles.length && keys('styleCode').size === styles.length && styles.every(completeStyle);
   }
   function completeStyle(v) {
     if (!v.name.trim() || !v.imageId || !v.colors.length
+        || sizeChart(v.styleMasterSizes).ready.length !== v.styleMasterSizes.length
         || !/^[A-Z][0-9]{2}$/i.test((v.styleCode || '').trim())) return false;
     const codes = new Set();
     for (const c of v.colors) {
@@ -837,24 +840,24 @@
     }
     return true;
   }
-  async function saveTemplate(template, sizeChanges, masterSizes) {
+  async function saveTemplate(template, sizeChanges, masterChange) {
     if (!canEdit || !ready || !templates.includes(template)) throw new Error('当前款式不可保存');
     const state = editState(template);
     clearTimeout(state.timer);
     state.timer = null;
     if (state.pending) {
       await state.pending;
-      return saveTemplate(template, sizeChanges, masterSizes);
+      return saveTemplate(template, sizeChanges, masterChange);
     }
-    if (template.version && state.revision === state.saved && !sizeChanges?.size && masterSizes === undefined) return;
+    if (template.version && state.revision === state.saved && !sizeChanges?.size && !masterChange) return;
     const ticket = generation, revision = state.revision;
     saveStatus(template, '保存中…');
     // Write the modal draft with the latest page edits. Publish its sizes locally only on success.
-    const snapshot = sizeChanges?.size || masterSizes !== undefined ? {
+    const snapshot = sizeChanges?.size || masterChange ? {
       ...template,
-      masterSizes: masterSizes ?? template.masterSizes,
       variants: template.variants.map(style => ({
         ...style,
+        styleMasterSizes: masterChange?.style === style ? masterChange.sizes : style.styleMasterSizes,
         colors: style.colors.map(color => sizeChanges.has(color) ? {...color, sizes: sizeChanges.get(color)} : color)
       }))
     } : template;
@@ -867,7 +870,7 @@
         color.sizes = sizes;
         openColorCharts.get(color)?.();
       }
-      if (masterSizes !== undefined) template.masterSizes = masterSizes;
+      if (masterChange) masterChange.style.styleMasterSizes = masterChange.sizes;
       template.savedStyleIds = saved.variants.map(style => style.id);
       template.version = saved.version;
       template.draft = saved.draft;
@@ -895,6 +898,7 @@
       item.masterSizes ??= [];
       item.savedStyleIds = item.variants.map(style => style.id);
       for (const style of item.variants) {
+        style.styleMasterSizes ??= item.masterSizes.map(row => ({...row}));
         for (const color of style.colors) color.sizes ??= (style.sizes || []).map(size => ({...size}));
       }
       templates.push(item);

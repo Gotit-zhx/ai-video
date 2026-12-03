@@ -92,7 +92,7 @@
   <link rel="stylesheet" href="/commerce-motion.css?v=workbench-layout-20260921">
   <link rel="stylesheet" href="/product-bulk-history.css?v=20261123-print-task-list-1">
   <link rel="stylesheet" href="/product-print-capture.css?v=20261202-multistyle">
-  <link rel="stylesheet" href="/product-capture-templates.css?v=20261202-global-size-editor">
+  <link rel="stylesheet" href="/product-capture-templates.css?v=20261203-style-chart-copy">
   <link rel="stylesheet" href="/product-main-image-styles.css?v=20261123-print-listing-images-1">
   <link rel="stylesheet" href="/knowledge-workspace.css?v=20260923-3">
     <link rel="stylesheet" href="/finance-workspace.css?v=20261123-direct-entry-1">
@@ -1094,16 +1094,16 @@
   </section>
 </section>
 <div class="ct-template-info"><label>模板名称<input id="ct-template-name" maxlength="50" placeholder="例如：基础圆领 T 恤"></label><label>模板说明 <span class="ct-optional">选填</span><input id="ct-template-description" maxlength="160" placeholder="适用商品或用途"></label></div>
-<div class="ct-section-heading"><h3>商品版型</h3><button type="button" id="ct-add-style" class="ct-text-button"><span data-icon="plus"></span>添加版型</button></div>
-<div class="ct-style-navigation"><label>当前版型<select id="ct-select-style"></select></label><div><button type="button" id="ct-copy-style">沿用颜色尺码新增版型</button><button type="button" id="ct-remove-style" class="ct-text-button">移除版型</button></div></div>
+<div class="ct-section-heading"><h3>商品版型</h3><button type="button" id="ct-add-style" class="ct-text-button"><span data-icon="plus"></span>添加空白版型</button></div>
+<div class="ct-style-navigation"><label>当前版型<select id="ct-select-style"></select></label><div><button type="button" id="ct-copy-style" class="ct-style-action ct-primary" title="沿用当前版型的全局尺码、颜色和各颜色尺码"><span data-icon="plus"></span>新增版型</button><button type="button" id="ct-remove-style" class="ct-text-button">移除版型</button></div></div>
 <p id="ct-style-error" class="ct-color-error" role="status" hidden></p>
 
 <div class="ct-variant-editor"><section class="ct-image-section"><div class="ct-field-heading"><h3>款式图片</h3><span>1 张</span></div><div id="ct-dropzone" class="ct-image-preview"><img id="ct-product-image" alt="当前商品款式预览" hidden><div id="ct-image-empty" class="ct-image-empty"><span data-icon="upload"></span><strong>上传款式图片</strong><span>支持拖拽上传</span><button id="ct-choose-image">选择图片</button></div><span id="ct-sample-tag" class="ct-sample-tag" hidden>示例版式</span><button id="ct-replace-image" class="ct-replace-button" hidden><span data-icon="upload"></span>更换图片</button></div><div class="ct-image-caption"><span id="ct-image-filename"></span><span>PNG / JPG / WebP · 最大 8 MiB</span></div><p class="ct-image-hint" id="ct-image-hint" hidden></p></section>
 <section class="ct-color-section"><div class="ct-style-fields"><label>款式名称<input id="ct-variant-name" maxlength="40" placeholder="例如：圆领短袖"></label><label>款式编码<input id="ct-style-code" maxlength="3" placeholder="例如：A01" autocomplete="off" spellcheck="false"></label></div><div class="ct-field-heading ct-color-heading">
   <h3>对应颜色 <span id="ct-color-count"></span></h3>
   <div class="ct-color-actions">
-    <button type="button" id="ct-size-bulk" class="ct-text-button" aria-haspopup="dialog" aria-controls="ct-size-dialog" hidden>配置尺码</button>
-    <button id="ct-add-color" class="ct-text-button"><span data-icon="plus"></span>添加颜色</button>
+    <button type="button" id="ct-size-bulk" class="ct-style-action ct-primary" aria-haspopup="dialog" aria-controls="ct-size-dialog" hidden>配置尺码</button>
+    <button type="button" id="ct-add-color" class="ct-style-action"><span data-icon="plus"></span>添加颜色</button>
   </div>
 </div><div class="ct-color-labels"><span>颜色名称</span><span>颜色编码</span><span>HEX 色值</span></div><div id="ct-colors" class="ct-colors"></div><div class="ct-palette-summary"><span>颜色预览</span><div id="ct-palette"></div></div></section></div>
 <dialog id="ct-size-dialog" aria-labelledby="ct-size-title">
@@ -2278,7 +2278,7 @@
   <script src="/video-direct-downloads.js?v=20261102-direct-download-1" defer></script>
   <script src="/app.js?v=20261202-multistyle" defer></script>
   <script src="/product-print-capture.js?v=20261202-multistyle" defer></script>
-  <script src="/product-capture-templates.js?v=20261202-global-size-editor" defer></script>
+  <script src="/product-capture-templates.js?v=20261203-style-chart-copy" defer></script>
   <script src="/product-main-image-styles.js?v=20261123-capture-1" defer></script>
   <script src="/hr-desktop-bridge.js?v=20261019-94383ea9f5cb" defer></script>
   <script src="/hr-onboarding.js?v=20261021-incremental-1" defer></script>

@@ -698,7 +698,7 @@ test('a size save follows an in-flight template save with its acknowledged versi
   assert.equal(h.writes.length,2);
   assert.deepEqual(h.writes.map(body=>body.version), [1,2]);
   assert.equal(h.writes[1].variants[0].listingProfiles[0].title,'Updated title');
-  assert.equal(h.writes[1].masterSizes[0].chestCm,72);
+  assert.equal(h.writes[1].variants[0].styleMasterSizes[0].chestCm,72);
   assert.equal(h.writes[1].variants[0].colors[0].sizes[0].chestCm,66);
 });
 
@@ -1015,7 +1015,7 @@ test('a deliberately empty master starts with an editable row and may be saved a
   await saveSizes(h);
   assert.equal(h.writes.length,1);
   assert.equal(h.writes[0].draft,true,'Incomplete master charts must use the draft save protocol');
-  assert.equal(h.writes[0].masterSizes[0].chestCm,64);
+  assert.equal(h.writes[0].variants[0].styleMasterSizes[0].chestCm,64);
   assert.deepEqual(h.writes[0].variants[0].sizes,first.sizes);
   assert.deepEqual(h.writes[0].variants[0].colors[1].sizes,white.sizes);
   const reopened = await workspace(t,store);
@@ -1024,7 +1024,23 @@ test('a deliberately empty master starts with an editable row and may be saved a
   assert.equal(reopenedMaster.querySelector('.ct-size-row input').value,'');
 });
 
-test('one master chart is saved independently and applied only to selected colors in the active style', async t => {
+test('finishing an inherited draft chart saves a completed style even if the legacy snapshot is incomplete', async t => {
+  const template = storedTemplate();
+  const oldChart = [{id:'draft-s',name:'',sizeCode:'',chestCm:64}];
+  template.masterSizes = oldChart;
+  const store = {template}, h = await workspace(t,store);
+  const master = openMasterSizes(h);
+  const [name, code] = master.querySelectorAll('.ct-size-row input');
+  h.input(name,'Small');
+  h.input(code,'S');
+  await saveSizes(h);
+  const [body] = h.writes;
+  assert.equal(body.draft,false);
+  assert.deepEqual(body.variants[0].styleMasterSizes,[{...oldChart[0],name:'Small',sizeCode:'S'}]);
+  assert.deepEqual(body.masterSizes,oldChart);
+});
+
+test('legacy templates seed independent master charts that apply only to selected colors in the active style', async t => {
   const template = storedTemplate(), first = template.variants[0];
   first.colors[0].sizes = [{id:'black-m',name:'Medium',sizeCode:'M',chestCm:60}];
   first.colors.push({id:'white',name:'白色',colorCode:'WH',hex:'#FFFFFF',sizes:[]});
@@ -1040,12 +1056,12 @@ test('one master chart is saved independently and applied only to selected color
   h.input(chest(master),'72');
   await saveSizes(h);
   assert.equal(h.writes.length,1);
-  assert.equal(h.writes[0].masterSizes[0].chestCm,72);
+  assert.equal(h.writes[0].variants[0].styleMasterSizes[0].chestCm,72);
   for (const [i,style] of [first,second].entries()) assert.deepEqual(h.writes[0].variants[i].colors,style.colors);
   const page = await workspace(t,store);
   switchSizeStyle(page,'hood');
   master = openMasterSizes(page);
-  assert.equal(chest(master).value,'72');
+  assert.equal(chest(master).value,'65');
   assert.equal(page.get('#ct-size-save').textContent.trim(),'保存');
   assert.equal(master.querySelector('.ct-size-copy').open,true);
   assert.deepEqual([...master.querySelectorAll('.ct-size-copy input')].map(input=>input.value),['all','black','white']);
@@ -1059,14 +1075,14 @@ test('one master chart is saved independently and applied only to selected color
   const saved = page.writes[0];
   assert.deepEqual(saved.variants[0].colors,first.colors);
   assert.deepEqual(saved.variants[1].colors[0],second.colors[0]);
-  assert.equal(saved.variants[1].colors[1].sizes[0].chestCm,72);
-  assert.notEqual(saved.variants[1].colors[1].sizes[0].id,saved.masterSizes[0].id);
+  assert.equal(saved.variants[1].colors[1].sizes[0].chestCm,65);
+  assert.notEqual(saved.variants[1].colors[1].sizes[0].id,saved.variants[1].styleMasterSizes[0].id);
   const white = openSizes(page,'white');
   page.input(chest(white),'75');
   await saveInline(page);
   const fresh = await workspace(t,store);
   switchSizeStyle(fresh,'hood');
-  assert.equal(chest(openMasterSizes(fresh)).value,'72');
+  assert.equal(chest(openMasterSizes(fresh)).value,'65');
   assert.equal(chest(openSizes(fresh,'white')).value,'75');
   switchSizeStyle(fresh,'shirt');
   assert.equal(chest(openMasterSizes(fresh)).value,'72');
@@ -1084,7 +1100,7 @@ test('inline color measurements autosave and an open chart refreshes after a con
   await new Promise(resolve=>setTimeout(resolve,750));
   assert.equal(h.writes.length,1);
   assert.equal(h.writes[0].variants[0].colors[0].sizes[0].chestCm,68);
-  assert.equal(h.writes[0].masterSizes[0].chestCm,72);
+  assert.equal(h.writes[0].variants[0].styleMasterSizes[0].chestCm,72);
   chooseCopyTargets(openMasterSizes(h),'black');
   await previewSizes(h);
   assert.deepEqual(reviewColors(h,'changed'),['Black']);
@@ -1097,5 +1113,48 @@ test('inline color measurements autosave and an open chart refreshes after a con
   inline.querySelector('.ct-size-row button').click();
   await saveInline(h);
   assert.deepEqual(h.writes.at(-1).variants[0].colors[0].sizes,[]);
-  assert.equal(h.writes.at(-1).masterSizes[0].chestCm,72);
+  assert.equal(h.writes.at(-1).variants[0].styleMasterSizes[0].chestCm,72);
+});
+
+test('新增版型 independently copies the selected master and color charts, including edits and empty charts', async t => {
+  const template = storedTemplate(), source = template.variants[0];
+  const fullRow = {id:'master-s', name:'Small', sizeCode:'S', chestCm:66, lengthCm:48, shoulderCm:28, sleeveCm:28};
+  template.masterSizes = [{...fullRow,id:'legacy-s',chestCm:52}];
+  source.styleMasterSizes = [fullRow,{...fullRow,id:'master-m',name:'Medium',sizeCode:'M',chestCm:68}];
+  source.colors[0].sizes = [{...fullRow,id:'black-s',chestCm:61}];
+  const store = {template}, h = await workspace(t,store);
+  const chest = root => root.querySelector('input[type=number]');
+  const fields = rows => rows.map(({id,...values}) => values);
+  assert.equal(h.get('#ct-copy-style').textContent.trim(),'新增版型');
+  h.get('#ct-copy-style').click();
+  const copyId = h.get('#ct-select-style').value;
+  const master = openMasterSizes(h);
+  assert.equal(master.querySelectorAll('.ct-size-row').length,2);
+  assert.equal(chest(master).value,'66');
+  h.input(chest(master),'80');
+  await saveSizes(h);
+  const [original, copied] = h.writes.at(-1).variants;
+  assert.deepEqual(original.styleMasterSizes,source.styleMasterSizes);
+  assert.deepEqual(fields(copied.styleMasterSizes),[{...fields(source.styleMasterSizes)[0],chestCm:80},fields(source.styleMasterSizes)[1]]);
+  assert.deepEqual(fields(copied.colors[0].sizes),fields(source.colors[0].sizes));
+  const ids = [original, copied].flatMap(style => [...style.styleMasterSizes,...style.colors[0].sizes].map(row => row.id));
+  assert.equal(new Set(ids).size,ids.length);
+  assert.notEqual(copied.colors[0].id,source.colors[0].id);
+
+  const reopened = await workspace(t,store);
+  assert.equal(chest(openMasterSizes(reopened)).value,'66');
+  closeSizes(reopened);
+  switchSizeStyle(reopened,copyId);
+  assert.equal(chest(openMasterSizes(reopened)).value,'80');
+  closeSizes(reopened);
+  reopened.get('#ct-add-style').click();
+  assert.equal(chest(openMasterSizes(reopened)).value,'');
+  closeSizes(reopened);
+  reopened.get('#ct-copy-style').click();
+  assert.equal(chest(openMasterSizes(reopened)).value,'');
+  closeSizes(reopened);
+  reopened.get('#ct-save').click();
+  await new Promise(setImmediate);
+  assert.deepEqual(reopened.writes[0].variants.slice(2).map(style => style.styleMasterSizes),[[],[]]);
+  assert.deepEqual(reopened.writes[0].masterSizes,template.masterSizes);
 });
