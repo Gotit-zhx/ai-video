@@ -107,5 +107,71 @@ w.FinanceLabelCosts.reset();w.FinanceLabelCosts.mount(root,{...options,canManage
 assert.deepEqual(shopValues(),['','tk'],'inherited platform and group restrictions intersect');
 assert.equal(d.querySelector('[aria-label="账单匹配店铺"]').value,'');assert(!reads.at(-1).searchParams.has('shopId'),'invalid restored shops are cleared before querying');
 assert(!button('导入月度账单'));assert(!button('移除'));assert(!button('重试'));assert(!button('重新匹配'));
+w.FinanceLabelCosts.reset();
+const scopedReads=[];
+const reconciliationCounts={invoiceRows:149390,emptyReferences:1,orderRows:233169,
+  orderPlatforms:{SHOPEE:159322,TIKTOK_SHOP:73847},confirmedAt:'2026-12-02T09:43:00Z'};
+let progressState={files:[{...data.files[0],status:'PREPARED',row_count:244742,matched_count:19200,
+  unmatched_count:30800,review_count:0,updated_at:'2026-12-02T09:44:00Z'}],
+  state:{applied_revision:1},processing:true,activity:{stage:'MATCHING',fileId:'one'}};
+let invoicePeriod={...data.period};
+const detailWrites=async path=>{
+  const url=new URL(path,'https://example.test');
+  scopedReads.push(url);
+  if(url.pathname.endsWith('/status'))return structuredClone({...progressState,
+    reconciliation:{...reconciliationCounts,status:progressState.processing?'UPDATING':'READY'}});
+  if(url.pathname.endsWith('/reconciliation')){
+    const page=Number(url.searchParams.get('page'));
+    if(url.searchParams.get('kind')==='orders')return {page,hasMore:page===1,rows:[
+      {id:'missing-'+page,order_id:'SHOW-MISSING-'+page,platform:'SHOPEE',shop_name:'菲律宾店',first_settlement_date:'2026-09-23'}]};
+    return {page,total:1,pageSize:50,rows:[{...data.rows[0],source_name:'9月.xlsx',source_row:51,
+      order_id:'',match_note:'参考号为空，无法自动绑定'}]};
+  }
+  return structuredClone({...data,...progressState,period:invoicePeriod});
+};
+const selected={...options,request:detailWrites};
+w.FinanceLabelCosts.mount(root,selected);await wait();
+assert(root.textContent.includes('149,390 行'));
+assert(root.textContent.includes('233,169 笔'));
+assert.equal(scopedReads.filter(u=>u.pathname.endsWith('/reconciliation')).length,0,'details load only when opened');
+await click('查看贴单明细');
+assert.equal(scopedReads.at(-1).searchParams.get('kind'),'invoices');
+assert(root.querySelector('.fl-gap-detail').textContent.includes('第 51 行'));
+assert(root.querySelector('.fl-gap-detail').textContent.includes('参考号为空'));
+await click('查看订单明细');
+assert.equal(scopedReads.at(-1).searchParams.get('shopId'),'ph');
+assert(root.querySelector('.fl-gap-detail').textContent.includes('SHOW-MISSING-1'));
+assert(root.querySelector('.fl-gap-detail').textContent.includes('TikTok Shop 73,847 笔'));
+await click('核对明细下一页');
+assert.equal(scopedReads.at(-1).searchParams.get('page'),'2');
+assert(root.querySelector('.fl-gap-detail').textContent.includes('SHOW-MISSING-2'));
+const lookup=root.querySelector('[aria-label="贴单核对订单号"]');lookup.value='SHOW-MISSING-1';
+lookup.dispatchEvent(new w.Event('input'));await click('查询核对明细');
+assert.equal(scopedReads.at(-1).searchParams.get('numbers'),'SHOW-MISSING-1');
+assert.equal(scopedReads.at(-1).searchParams.get('page'),'1');
+await click('查看任务');
+assert(root.textContent.includes('正在检查订单'));
+const progress=root.querySelector('.fl-gap-detail progress');
+assert.equal(progress.value,50000);assert.equal(progress.max,244742);
+await click('查看已检查记录');
+assert.equal(scopedReads.at(-1).searchParams.get('kind'),'task');
+assert.equal(scopedReads.at(-1).searchParams.get('fileId'),'one');
+await click('返回任务');
+
+const awaitStatus=async predicate=>{
+  const deadline=Date.now()+5000;
+  while(Date.now()<deadline){if(predicate())return;await wait();}
+  assert.fail('Changed reconciliation status did not display');
+};
+progressState={...progressState,activity:{stage:'PUBLISHING',fileId:''}};
+await awaitStatus(()=>root.textContent.includes('正在更新贴单汇总'));
+assert.equal(scopedReads.filter(u=>u.pathname.endsWith('/label-costs')).length,1,'progress polling never reloads the month');
+progressState={...progressState,activity:{},processing:false,state:{applied_revision:2},
+  files:[{...progressState.files[0],status:'READY',matched_count:95352,unmatched_count:149390}]};
+invoicePeriod={...invoicePeriod,orders:90484};
+await awaitStatus(()=>root.textContent.includes('当前没有贴单任务在处理')&&root.textContent.includes('90484'));
+assert.equal(scopedReads.filter(u=>u.pathname.endsWith('/label-costs')).length,2,'publish refreshes the month once');
+assert(root.textContent.includes('已完成 · 149,390 行未匹配'));
+assert(root.textContent.includes('233,169 笔'),'missing orders remain visible after background processing');
 w.FinanceLabelCosts.reset();w.close();
 console.log('PASS invoice UI: asynchronous status/progress/errors, multi-file dedupe, filters, stable DOM, removals and read-only access.');

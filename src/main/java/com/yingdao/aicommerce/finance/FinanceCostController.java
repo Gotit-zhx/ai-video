@@ -24,6 +24,30 @@ public class FinanceCostController {
         return ApiResponse.ok(labelReads.read(new LabelRead(scope,filter,selection),
             ()->labelCosts.workspace(scope,filter,selection)));
     }
+    @org.springframework.beans.factory.annotation.Autowired private FinanceLabelReconciliation labelReconciliation;
+    @GetMapping("/label-costs/status") public ApiResponse<?> labelStatus(@RequestParam Map<String,String> q,@AuthenticationPrincipal PlatformPrincipal p){
+        var scope=service.authorize(p);
+        var filter=costFilter(q);if(!filter.shopId().isBlank())service.ownedShop(scope,filter.shopId());
+        var result=labelCosts.status(scope);
+        result.put("reconciliation",labelReconciliation.summary(scope,filter,map(result.get("state")),Boolean.TRUE.equals(result.get("processing"))));
+        return ApiResponse.ok(result);
+    }
+    @GetMapping("/label-costs/reconciliation") public ApiResponse<?> labelReconciliation(@RequestParam Map<String,String> q,@AuthenticationPrincipal PlatformPrincipal p){
+        var scope=service.authorize(p);
+        var filter=costFilter(q);if(!filter.shopId().isBlank())service.ownedShop(scope,filter.shopId());
+        int page=(int)Math.max(1,Math.min(1_000_000,number(q.getOrDefault("page","1"))));
+        String numbers=text(q.get("numbers")),file=text(q.get("fileId"));
+        var company=new Filter(filter.start(),filter.end(),"","","","day","");
+        return ApiResponse.ok(switch(text(q.get("kind"))){
+            case "orders"->labelReconciliation.orderPage(scope,filter,numbers,page);
+            case "invoices"->labelCosts.workspace(scope,company,Map.of("gapOnly","true","detailsOnly","true","page",Integer.toString(page),"numbers",numbers));
+            case "task"->{
+                if(file.isBlank()||file.length()>36)throw bad("请选择要查看的贴单文件");
+                yield labelCosts.workspace(scope,company,Map.of("fileId",file,"checkedOnly","true","detailsOnly","true","page",Integer.toString(page),"numbers",numbers));
+            }
+            default->throw bad("请选择贴单核对类型");
+        });
+    }
     @PostMapping("/label-costs/import") @ResponseStatus(org.springframework.http.HttpStatus.ACCEPTED)
     public ApiResponse<?> importLabelCosts(@RequestParam MultipartFile file,@AuthenticationPrincipal PlatformPrincipal p)throws Exception{
         try(var input=file.getInputStream()){
