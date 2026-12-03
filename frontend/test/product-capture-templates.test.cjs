@@ -249,7 +249,19 @@ test('existing multiple sites stay stored and can be viewed individually, includ
   assert.equal(readOnly.writes.length, 0);
 });
 
-test('A10 shows the saved color chart and can reuse it without copying empty draft rows', async t => {
+function chooseCopyTargets(chart, ...ids) {
+  const menu = chart.querySelector('.ct-size-copy');
+  assert.equal(menu.hidden, false);
+  menu.open = true;
+  for (const id of ids) {
+    const option = [...menu.querySelectorAll('input[type="checkbox"]')].find(input => input.value === id);
+    assert.ok(option, 'target color ' + id);
+    option.click();
+  }
+  return menu.querySelector('button');
+}
+
+test('A10 copies ready sizes to only the checked destination colors on explicit action', async t => {
   const template = storedTemplate();
   const names = ['S', 'M', 'L', 'XL', '2XL', '3XL'];
   const filled = names.map((name, i) => ({id:'w' + i, name, sizeCode:name, chestCm:98 + i * 4, lengthCm:59 + i, shoulderCm:null, sleeveCm:20 + i}));
@@ -257,7 +269,9 @@ test('A10 shows the saved color chart and can reuse it without copying empty dra
   template.variants[0].colors = [
     {id:'apr', name:'杏色', hex:'#F5EBD2', colorCode:'APR', sizes:blanks},
     {id:'white', name:'白色', hex:'#FFFFFF', colorCode:'WH', sizes:[...filled, {id:'new', name:''}]},
-    {id:'black', name:'黑色', hex:'#222222', colorCode:'BK', sizes:[{id:'unfinished', name:'', chestCm:108}]}
+    {id:'black', name:'黑色', hex:'#222222', colorCode:'BK', sizes:[{id:'unfinished', name:'', chestCm:108}]},
+    {id:'red', name:'红色', hex:'#BB0000', colorCode:'RD', sizes:[{id:'red-xs', name:'XS', chestCm:95}]},
+    {id:'gray', name:'灰色', hex:'#888888', colorCode:'GY', sizes:[{id:'gray-L', name:'L', chestCm:110}]}
   ];
   template.variants.push({...storedTemplate().variants[0], id:'crew', name:'圆领', styleCode:'B02', listingProfiles:[]});
   const store = {template}, h = await workspace(t, store);
@@ -269,13 +283,18 @@ test('A10 shows the saved color chart and can reuse it without copying empty dra
   assert.match(summary(apricot), /尺码（0）.*6 行待填写/);
   assert.equal(apricot.open, true);
   assert.equal(section(h,'black').open, true);
-  const source = apricot.querySelector('[aria-label="尺码来源"]');
-  assert.deepEqual([...source.options].filter(o => o.value).map(o => o.value), ['white']);
-  source.value = 'white';
-  source.dispatchEvent(new h.document.defaultView.Event('change'));
-  apricot.querySelector('.ct-size-toolbar button:last-child').click();
+  assert.ok(!h.get('[aria-label="尺码来源"]'));
+  assert.equal(apricot.querySelector('.ct-size-copy').hidden, true);
+  const confirm = chooseCopyTargets(white, 'apr', 'red');
+  const choices = [...white.querySelectorAll('.ct-size-copy input[type="checkbox"]')];
+  assert.deepEqual(choices.map(o => o.value), ['all', 'apr', 'black', 'red', 'gray']);
+  assert.equal(apricot.querySelector('.ct-size-row input').value, '');
+  assert.equal(section(h,'red').querySelector('.ct-size-row input').value, 'XS');
+  assert.equal(h.writes.length, 0);
+  confirm.click();
   assert.equal(section(h,'apr').querySelectorAll('.ct-size-row').length, 6);
   assert.equal(section(h,'white').querySelectorAll('.ct-size-row').length, 7);
+  assert.equal(section(h,'black').querySelectorAll('.ct-size-row').length, 1);
   assert.equal(h.writes.length, 0);
   section(h,'white').open = false;
   const picker = h.get('#ct-select-style');
@@ -285,16 +304,15 @@ test('A10 shows the saved color chart and can reuse it without copying empty dra
   }
   assert.equal(section(h,'white').open, false);
   assert.equal(section(h,'apr').open, true);
-  const black = section(h,'black');
-  const from = black.querySelector('[aria-label="尺码来源"]');
-  from.value = 'apr';
-  from.dispatchEvent(new h.document.defaultView.Event('change'));
-  black.querySelector('.ct-size-toolbar button:last-child').click();
+  const nextSource = section(h,'apr');
+  chooseCopyTargets(nextSource, 'black').click();
   h.get('#ct-save').click();
   await new Promise(setImmediate);
-  const [a,w,b] = h.writes[0].variants[0].colors;
+  const [a,w,b,red,gray] = h.writes[0].variants[0].colors;
   assert.deepEqual(a.sizes.map(({id,...rest})=>rest), filled.map(({id,...rest})=>rest));
-  assert.equal(new Set([...a.sizes,...w.sizes,...b.sizes].map(s=>s.id)).size,20);
+  assert.deepEqual(red.sizes.map(({id,...rest})=>rest), filled.map(({id,...rest})=>rest));
+  assert.equal(new Set([...a.sizes,...w.sizes,...b.sizes,...red.sizes].map(s=>s.id)).size,26);
+  assert.deepEqual(gray.sizes, [{id:'gray-L', name:'L', chestCm:110}]);
   assert.deepEqual(b.sizes.at(-1), {id:'unfinished',name:'',chestCm:108});
   const reopened = await workspace(t, store);
   assert.deepEqual([...section(reopened,'apr').querySelectorAll('.ct-size-row')]
@@ -325,6 +343,7 @@ test('each color opens with its own editable size panel without adding unsaved s
     picker.dispatchEvent(new h.document.defaultView.Event('change'));
   };
   const save = async () => { h.get('#ct-save').click(); await new Promise(setImmediate); };
+  assert.equal(h.document.querySelectorAll('#capture-template-workspace .ct-size-section').length,first.colors.length);
   for (const [id, name] of [['black','Black'],['gray','Gray']]) {
     const chart = panel(id), item = chart.closest('.ct-color-item');
     assert.ok(item, 'size panel belongs to its color');
@@ -332,6 +351,7 @@ test('each color opens with its own editable size panel without adding unsaved s
     assert.equal(header.querySelector('input[placeholder="颜色名称"]').value, name);
     assert.equal(header.nextElementSibling, chart);
     assert.equal(chart.open, true);
+    assert.ok(chart.querySelector('summary').textContent.includes(name));
   }
   emptyRow(panel('gray'));
   panel('black').querySelector('summary').click();
@@ -344,7 +364,7 @@ test('each color opens with its own editable size panel without adding unsaved s
   assert.equal(h.writes.length, 0);
 
   h.get('#ct-add-color').click();
-  const added = [...h.document.querySelectorAll('#ct-colors details')].at(-1);
+  const added = [...h.document.querySelectorAll('#ct-colors .ct-size-section')].at(-1);
   assert.equal(added.open, true);
   assert.equal(panel('black').open, false);
   emptyRow(added);
@@ -370,7 +390,7 @@ test('each color opens with its own editable size panel without adding unsaved s
   await save();
   assert.deepEqual(h.writes.at(-1).variants[0].colors.map(c => c.sizes), [[medium], [], []]);
   const reopened = await workspace(t, store);
-  for (const chart of reopened.document.querySelectorAll('#ct-colors details')) assert.equal(chart.open, true);
+  for (const chart of reopened.document.querySelectorAll('#ct-colors .ct-size-section')) assert.equal(chart.open, true);
   emptyRow(reopened.get('details[data-color-id="gray"]'));
 });
 
@@ -390,10 +410,10 @@ test('duplicate sizes, invalid codes and measurement-only drafts do not become c
   const h = await workspace(t, {template});
   const color = id => h.get('[data-color-id="' + id + '"]');
   const copyTo = value => {
-    const source = color('black'), select = source.querySelector('.ct-size-target');
-    select.value = value;
-    select.dispatchEvent(new h.document.defaultView.Event('change'));
-    source.querySelector('.ct-size-toolbar button:last-child').click();
+    const source = color('black');
+    const all = source.querySelector('.ct-size-copy input[value="all"]');
+    if (all.checked) all.click();
+    chooseCopyTargets(source, value).click();
   };
   assert.match(color('black').querySelector('summary').textContent, /尺码（1）.*L.*7 行待填写/);
   assert.match(color('white').querySelector('summary').textContent, /尺码（0）.*1 行待填写/);
@@ -411,27 +431,30 @@ test('duplicate sizes, invalid codes and measurement-only drafts do not become c
   assert.deepEqual(white.sizes, [{id:'unfinished',name:'',sizeCode:'L'}]);
 });
 
-test('editing a draft into a ready size clears the previous source and rejects invalid measurements', async t => {
+test('only a ready size enables choosing a destination and invalid measurements disable copying', async t => {
   const template = storedTemplate(), colors = template.variants[0].colors;
   colors[0].sizes = [{id:'draft-s',name:''}];
   colors.push({id:'white',name:'白色',hex:'#FFFFFF',colorCode:'WH',sizes:[{id:'m',name:'M'}]});
   const h = await workspace(t, {template});
-  const chart = h.get('[data-color-id="black"]'), select = chart.querySelector('select');
-  const action = chart.querySelector('.ct-size-toolbar button:last-child');
-  assert.equal(select.value,'white');
-  h.input(chart.querySelector('input'), 'S');
+  const chart = h.get('[data-color-id="black"]'), menu = chart.querySelector('.ct-size-copy');
+  const action = menu.querySelector('button');
+  assert.equal(menu.hidden,true);
+  h.input(chart.querySelector('.ct-size-row input'), 'S');
   assert.equal(action.textContent,'复制尺码');
-  assert.equal(select.value,'');
+  assert.equal(menu.querySelector('input:checked'),null);
   assert.equal(action.disabled,true);
   const chest = chart.querySelector('input[type="number"]');
+  chooseCopyTargets(chart,'white');
+  assert.equal(action.disabled,false);
   for (const value of ['-2','1000','90.001']) {
     h.input(chest,value);
     assert.match(chart.querySelector('summary').textContent,/尺码（0）/);
-    assert.equal(action.textContent,'沿用尺码');
+    assert.equal(menu.hidden,true);
   }
   h.input(chest,'98.01');
   assert.equal(action.textContent,'复制尺码');
-  assert.equal(select.value,'');
+  assert.equal(menu.hidden,false);
+  assert.equal(menu.querySelector('input:checked'),null);
   assert.match(chart.querySelector('summary').textContent,/尺码（1）/);
 });
 
@@ -454,10 +477,7 @@ test('color size edits and copies preserve independent rows and legacy shared si
   const copy = destination => {
     const source = scope(h, 'black');
     source.open = true;
-    const target = source.querySelector('.ct-size-target');
-    target.value = destination;
-    target.dispatchEvent(new h.document.defaultView.Event('change', {bubbles:true}));
-    source.querySelector('.ct-size-toolbar button:last-child').click();
+    chooseCopyTargets(source, destination).click();
     assert.equal(scope(h, 'black').open, true);
   };
   copy('gray');

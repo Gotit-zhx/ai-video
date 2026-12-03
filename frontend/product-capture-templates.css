@@ -93,7 +93,12 @@
 #capture-template-workspace .ct-size-summary { cursor: pointer; color: var(--muted); font-size: 13px; padding: 6px 0; }
 #capture-template-workspace .ct-size-summary:hover, #capture-template-workspace .ct-size-section[open] > summary { color: var(--ink); }
 #capture-template-workspace .ct-size-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 6px 0 0; }
-#capture-template-workspace .ct-size-target { width: auto; min-width: 0; max-width: 100%; }
+#capture-template-workspace .ct-size-copy { min-width: 0; max-width: 100%; }
+#capture-template-workspace .ct-size-copy > summary { cursor: pointer; font-size: 13px; padding: 6px 0; }
+#capture-template-workspace .ct-size-copy[open] { flex-basis: 100%; }
+#capture-template-workspace .ct-size-choices { display: flex; flex-wrap: wrap; gap: 4px 14px; padding: 4px 0; }
+#capture-template-workspace .ct-size-choices label { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; font-size: 13px; cursor: pointer; overflow-wrap: anywhere; }
+#capture-template-workspace .ct-size-choices input { width: 16px; height: 16px; margin: 0; padding: 0; flex: none; }
 #capture-template-workspace .ct-size-toolbar > button { white-space: nowrap; }
 #capture-template-workspace .ct-size-section .ct-empty-list { margin: 0; padding: 10px 0; }
 #capture-template-workspace .ct-size-section .ct-listing-note { margin: 4px 0; }

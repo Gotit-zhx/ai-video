@@ -61,7 +61,7 @@ test('a late old-organization response cannot populate another organization',asy
   assert.equal(f.api.get('SHOPEE').name,'Another');
 });
 
-test('a style saves the active marketplace description with template settings enabled', async () => {
+test('switching and saving a style preserves each platform’s existing chart and description', async () => {
   const {JSDOM} = require('../../scripts/ci/qa/node_modules/jsdom');
   const dom = new JSDOM(fs.readFileSync(require.resolve('../index.html'), 'utf8'), {runScripts:'outside-only'});
   const {window} = dom;
@@ -74,6 +74,8 @@ test('a style saves the active marketplace description with template settings en
     };
     const writes = [];
     const platforms = ['SHOPEE', 'TIKTOK_SHOP'];
+    const stored = platforms.map(platform => ({...style,platform,description:platform+' description',
+      sizeChartImageKey:platform+' chart'}));
     let load;
     const response = new Promise(resolve => { load = resolve; });
     window.ProductListingTemplates.init({
@@ -83,7 +85,9 @@ test('a style saves the active marketplace description with template settings en
         if (options.method !== 'PUT') return response;
         const body = JSON.parse(options.body);
         writes.push({url,body});
-        return {data:{...style,...body,platform:'TIKTOK_SHOP',version:6}};
+        const saved = stored.find(item => url.split('?')[0].endsWith('/'+item.platform));
+        Object.assign(saved,body,{version:6});
+        return {data:{...saved}};
       }
     });
     let activePlatform = 'SHOPEE';
@@ -93,8 +97,10 @@ test('a style saves the active marketplace description with template settings en
     settings.mountInline(byId('ct-listing-host'),scope);
     activePlatform = 'TIKTOK_SHOP';
     assert.equal(settings.selectInlinePlatform(activePlatform),true);
-    load({data:platforms.map(platform=>({...style,platform,description:platform+' description'}))});
+    load({data:stored.map(item => ({...item}))});
     await new Promise(setImmediate);
+    assert.equal(byId('ct-listing-host').querySelector('input[type="file"]'),null);
+    assert.equal(byId('product-bulk-size-chart-file').type,'file');
     const description = byId('listing-template-description');
     assert.equal(description.value,'TIKTOK_SHOP description');
     assert.equal(byId('listing-template-enabled').closest('label').hidden,true);
@@ -116,6 +122,13 @@ test('a style saves the active marketplace description with template settings en
     assert.equal(writes[0].body.enabled,true);
     settings.selectInlinePlatform('SHOPEE');
     assert.equal(description.value,'Shopee draft');
+    byId('product-listing-template-form').dispatchEvent(new window.Event('submit',{bubbles:true,cancelable:true}));
+    await new Promise(setImmediate);
+    assert.equal(writes.length,2);
+    assert.equal(writes[1].url,'/api/v1/product-listing-templates/SHOPEE?captureTemplateId=style-a');
+    assert.equal(writes[1].body.description,'Shopee draft');
+    assert.ok(writes.every(({body}) => !Object.hasOwn(body,'sizeChartImageKey')));
+    assert.deepEqual(stored.map(item => item.sizeChartImageKey),['SHOPEE chart','TIKTOK_SHOP chart']);
   } finally {
     window.close();
   }

@@ -205,7 +205,13 @@
       const hex=el('input','hex');hex.value=c.hex;hex.placeholder='#RRGGBB';hex.maxLength=7;hex.spellcheck=false;hex.setAttribute('aria-label',`第 ${i+1} 个颜色 HEX 色值`);
       const error=el('span','color-error','请输入 3 位或 6 位十六进制色值');error.hidden=true;error.id=`error-${c.id}`;hex.setAttribute('aria-describedby',error.id);
       const update=(value)=>{const valid=normalize(value);error.hidden=!!valid;hex.setAttribute('aria-invalid',String(!valid));c.hex=valid||value;if(valid)swatch.value=valid;changed();drawPalette();return valid;};
-      swatch.oninput=()=>{hex.value=swatch.value.toUpperCase();update(hex.value);};name.oninput=()=>{c.name=name.value;changed();drawPalette();};hex.oninput=()=>update(hex.value);hex.onblur=()=>{const valid=normalize(hex.value);if(valid)hex.value=valid;};
+      swatch.oninput=()=>{hex.value=swatch.value.toUpperCase();update(hex.value);};name.oninput = () => {
+        c.name = name.value;
+        for (const label of container.querySelectorAll('[data-size-color-label]')) {
+          if (label.dataset.sizeColorLabel === c.id) label.textContent = colorName(c, i);
+        }
+        changed(); drawPalette();
+      };hex.oninput=()=>update(hex.value);hex.onblur=()=>{const valid=normalize(hex.value);if(valid)hex.value=valid;};
       const pick=el('button');pick.type='button';pick.innerHTML=icon('pipette');pick.title='从屏幕取色';pick.setAttribute('aria-label',`为第 ${i+1} 个颜色取色`);pick.onclick=async()=>{
         if(window.EyeDropper){try{const result=await new EyeDropper().open();hex.value=result.sRGBHex.toUpperCase();update(hex.value);}catch(e){if(e.name!=='AbortError')toast('取色失败，请重试或输入 HEX。');}return;}
         if(!v.image){toast('请先上传图片。');return;}picking=c.id;$('dropzone').classList.add('picking');$('image-hint').hidden=false;$('image-hint').textContent='点击图片取色，Esc 取消。';
@@ -234,6 +240,12 @@
 
   function colorName(color, index) {
     return color.name.trim() || `颜色 ${index + 1}`;
+  }
+
+  function sizeColorLabel(color, index) {
+    const label = el('span', '', colorName(color, index));
+    label.dataset.sizeColorLabel = color.id;
+    return label;
   }
 
   function sizeIdentity(row) {
@@ -274,64 +286,65 @@
     section.dataset.colorId = color.id;
     section.open = open;
     const summary = el('summary', 'size-summary');
+    const sizeCount = el('span');
+    summary.append(sizeColorLabel(color, index), ' · ', sizeCount);
     const toolbar = el('div', 'size-toolbar');
     const add = el('button', 'text-button', '添加尺码');
     add.type = 'button';
     const rows = el('div', 'size-rows');
-    const copy = el('button', 'text-button');
-    copy.type = 'button';
-    const target = el('select', 'size-target');
+    const picker = el('details', 'size-copy');
+    const choices = el('div', 'size-choices');
     const note = el('p', 'listing-note');
+    const copy = el('button', 'text-button', '复制尺码');
+    copy.type = 'button';
+    picker.append(el('summary', '', '复制到…'), choices, note, copy);
 
-    const outgoing = () => sizeChart(color.sizes).ready.length > 0;
-    const selectedColors = () => {
-      const all = target.value === 'all' && outgoing();
-      return active().colors.filter(item => item !== color && (all || target.value === item.id));
-    };
+    function checkbox(value, caption) {
+      const label = el('label');
+      const input = el('input');
+      input.type = 'checkbox';
+      input.value = value;
+      label.append(input, caption);
+      choices.append(label);
+      return input;
+    }
+
+    const allColors = checkbox('all', '所有其他颜色');
+    const targets = new Map();
+    active().colors.forEach((other, position) => {
+      if (other !== color) targets.set(other, checkbox(other.id, sizeColorLabel(other, position)));
+    });
+    const selectedColors = () => [...targets.keys()].filter(item => targets.get(item).checked);
     const updateCopy = () => {
-      const available = target.options.length > 1;
-      target.dataset.unavailable = String(!available);
-      copy.dataset.unavailable = String(!available || !target.value);
-      target.disabled = !canEdit || busy || !available;
-      copy.disabled = !canEdit || busy || !available || !target.value;
-      target.hidden = copy.hidden = !available;
-      const destinations = outgoing() ? selectedColors() : [color];
-      const charts = destinations.map(item => sizeChart(item.sizes));
+      picker.hidden = !canEdit || !targets.size || !sizeChart(color.sizes).ready.length;
+      if (picker.hidden) {
+        picker.open = false;
+        for (const input of targets.values()) input.checked = false;
+      }
+      const selected = selectedColors();
+      allColors.checked = selected.length > 0 && selected.length === targets.size;
+      allColors.indeterminate = selected.length > 0 && !allColors.checked;
+      copy.dataset.unavailable = String(!selected.length);
+      copy.disabled = busy || !canEdit || !selected.length;
+      const charts = selected.map(item => sizeChart(item.sizes));
       const messages = [];
-      if (outgoing() && charts.some(chart => chart.ready.length)) messages.push('目标颜色已有尺码，复制会覆盖。');
+      if (charts.some(chart => chart.ready.length)) messages.push('目标颜色已有尺码，复制会覆盖。');
       if (charts.some(chart => chart.drafts.length)) messages.push('未填完的尺码会保留。');
       note.textContent = messages.join('');
-      note.hidden = !target.value || !messages.length;
+      note.hidden = !messages.length;
     };
-    const refreshTargets = () => {
-      const send = outgoing();
-      const direction = send ? 'out' : 'in';
-      const currentTarget = target.dataset.direction === direction ? target.value : '';
-      target.dataset.direction = direction;
-      target.setAttribute('aria-label', send ? '复制尺码到' : '尺码来源');
-      copy.textContent = send ? '复制尺码' : '沿用尺码';
-      target.replaceChildren(new Option(send ? '复制到…' : '选择已有尺码的颜色', ''));
-      if (send && active().colors.length > 1) target.add(new Option('所有其他颜色', 'all'));
-      active().colors.forEach((item, position) => {
-        if (item !== color && (send || sizeChart(item.sizes).ready.length)) {
-          target.add(new Option(colorName(item, position), item.id));
-        }
-      });
-      const singleSource = !send && target.options.length === 2 ? target.options[1].value : '';
-      target.value = currentTarget && [...target.options].some(option => option.value === currentTarget)
-        ? currentTarget : singleSource;
+    choices.onchange = event => {
+      if (event.target === allColors) {
+        for (const input of targets.values()) input.checked = allColors.checked;
+      }
       updateCopy();
     };
-    section.addEventListener('size-choices-changed', refreshTargets);
-    target.onfocus = refreshTargets;
-    target.onchange = updateCopy;
+    picker.ontoggle = updateCopy;
+    section.addEventListener('size-choices-changed', updateCopy);
     copy.onclick = () => {
-      const selected = selectedColors(), send = outgoing();
-      if (!canEdit || busy || !selected.length) return;
-      const source = send ? color : selected[0];
-      const rows = sizeChart(source.sizes).ready;
-      const destinations = send ? selected : [color];
-      if (!rows.length) return;
+      const destinations = selectedColors();
+      const rows = sizeChart(color.sizes).ready;
+      if (!canEdit || busy || !destinations.length || !rows.length) return;
       const copies = [];
       for (const item of destinations) {
         const {drafts} = sizeChart(item.sizes);
@@ -351,7 +364,7 @@
       drawColors();
       [...$('colors').querySelectorAll('details')].find(item => item.dataset.colorId === color.id)
         ?.querySelector('summary')?.focus();
-      toast(send ? `已复制尺码到 ${destinations.length} 个颜色` : `已沿用 ${rows.length} 个尺码`);
+      toast(`已复制尺码到 ${destinations.length} 个颜色`);
     };
     add.onclick = () => {
       if (!canEdit || busy) return;
@@ -368,8 +381,7 @@
       const parts = [color.sizes.length ? `尺码（${named.length}）` : '配置尺码'];
       if (named.length) parts.push(codes.join('、') + (named.length > codes.length ? '…' : ''));
       if (pending) parts.push(`${pending} 行待填写`);
-      summary.textContent = parts.join(' · ');
-      summary.setAttribute('aria-label', `第 ${index + 1} 个颜色的${summary.textContent}`);
+      sizeCount.textContent = parts.join(' · ');
     };
     const refreshChoices = () => {
       for (const other of $('colors').querySelectorAll('.ct-size-section')) {
@@ -378,7 +390,7 @@
     };
     const render = () => {
       updateSummary();
-      refreshTargets();
+      updateCopy();
       if (section.isConnected) refreshChoices();
       drawSizes(color.sizes, rows, add, render, (membershipChanged) => {
         updateSummary();
@@ -386,8 +398,8 @@
         else updateCopy();
       });
     };
-    toolbar.append(add, target, copy);
-    section.append(summary, toolbar, note, rows);
+    toolbar.append(add, picker);
+    section.append(summary, toolbar, rows);
     render();
     return section;
   }

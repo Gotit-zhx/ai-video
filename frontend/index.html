@@ -92,7 +92,7 @@
   <link rel="stylesheet" href="/commerce-motion.css?v=workbench-layout-20260921">
   <link rel="stylesheet" href="/product-bulk-history.css?v=20261123-print-task-list-1">
   <link rel="stylesheet" href="/product-print-capture.css?v=20261202-multistyle">
-  <link rel="stylesheet" href="/product-capture-templates.css?v=20261202-per-color-sizes">
+  <link rel="stylesheet" href="/product-capture-templates.css?v=20261202-color-size-copy-to">
   <link rel="stylesheet" href="/product-main-image-styles.css?v=20261123-print-listing-images-1">
   <link rel="stylesheet" href="/knowledge-workspace.css?v=20260923-3">
     <link rel="stylesheet" href="/finance-workspace.css?v=20261123-direct-entry-1">
@@ -2230,16 +2230,6 @@
           <p class="listing-template-note">只使用当前店铺已启用的发货仓，不使用退货仓。可选择其他仓库并保存。</p>
         </section>
         <label>详情文案<textarea id="listing-template-description" rows="12" maxlength="9000" translate="no" aria-describedby="listing-template-description-priority"></textarea><small id="listing-template-description-priority" hidden>上架优先使用此文案。留空时使用采集链接的原商品描述。</small></label>
-        <section id="listing-template-chart" class="listing-logistics-section" aria-label="尺码图" hidden>
-          <header><strong>尺码图</strong></header>
-          <img id="listing-template-chart-preview" alt="当前平台尺码图" hidden>
-          <div class="listing-chart-actions">
-            <label for="listing-template-chart-file">上传尺码图</label>
-            <input id="listing-template-chart-file" type="file" accept="image/png,image/jpeg">
-            <button id="listing-template-chart-remove" type="button" hidden>移除尺码图</button>
-          </div>
-          <p id="listing-template-chart-status" role="status"></p>
-        </section>
         <p id="listing-template-legacy-note" class="listing-template-note">SKU、原价、原图与原类目保留。两个平台独立保存；已提交的任务沿用提交时的模板。</p>
         <p id="listing-template-status" role="status"></p><p id="listing-template-error" role="alert"></p>
       </div>
@@ -2256,14 +2246,14 @@
   <script src="/product-bulk-size-chart.js?v=20261029-size-chart-repair" defer></script>
   <script src="/product-bulk-history.js?v=20261123-print-task-list-1" defer></script>
   <script src="/video-script-terminal.js?v=languages-20260921-2" defer></script>
-  <link rel="stylesheet" href="/product-listing-templates.css?v=20261123-print-production-1">
-  <script src="/product-listing-templates.js?v=20261130-platform-sync" defer></script>
+  <link rel="stylesheet" href="/product-listing-templates.css?v=20261202-color-size-copy-to">
+  <script src="/product-listing-templates.js?v=20261202-color-size-copy-to" defer></script>
   <script src="/incremental-dom.js?v=20261021-2" defer></script>
   <script src="/incremental-charts.js?v=20261021-1" defer></script>
   <script src="/video-direct-downloads.js?v=20261102-direct-download-1" defer></script>
   <script src="/app.js?v=20261202-multistyle" defer></script>
   <script src="/product-print-capture.js?v=20261202-multistyle" defer></script>
-  <script src="/product-capture-templates.js?v=20261202-per-color-sizes" defer></script>
+  <script src="/product-capture-templates.js?v=20261202-color-size-copy-to" defer></script>
   <script src="/product-main-image-styles.js?v=20261123-capture-1" defer></script>
   <script src="/hr-desktop-bridge.js?v=20261019-94383ea9f5cb" defer></script>
   <script src="/hr-onboarding.js?v=20261021-incremental-1" defer></script>
