@@ -4,7 +4,9 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.yingdao.aicommerce.common.exception.BusinessException;
 import com.yingdao.aicommerce.product.application.ProductMainImageAssets;
 import com.yingdao.aicommerce.product.application.ProductPrintProductionService;
+import com.yingdao.aicommerce.product.application.ProductPrintPhSalesLabels;
 import com.yingdao.aicommerce.product.application.ProductPrintListingProfile;
+import com.yingdao.aicommerce.product.application.ProductListingTemplateService;
 import com.yingdao.aicommerce.product.domain.ProductCapture;
 import com.yingdao.aicommerce.product.domain.ProductCaptureImage;
 import com.yingdao.aicommerce.product.domain.ProductCaptureSku;
@@ -153,7 +155,9 @@ public class TikTokShopOfficialPublishingProvider implements ProductPublishingPr
                 "TikTok Shop 发布前必须填写包裹宽度");
         BigDecimal height = requiredPositiveDecimal(request, "packageHeightCm",
                 "TikTok Shop 发布前必须填写包裹高度");
-        buildSkus(capture, skus, request, warehouseId, stock, Map.of());
+        var salesLabels = directListing && templateOffer && "PH".equalsIgnoreCase(connection.shop().getRegion())
+                ? new ProductPrintPhSalesLabels(capture, objectMapper) : null;
+        buildSkus(capture, skus, request, warehouseId, stock, Map.of(), salesLabels);
         String categoryVersion = requiresCategoryVersionV2(connection.shop().getRegion()) ? "v2"
                 : fallback(text(request.get("categoryVersion")), "v1");
         String publishTitle = templateOffer && capture.getTitle().isBlank()
@@ -185,10 +189,16 @@ public class TikTokShopOfficialPublishingProvider implements ProductPublishingPr
             throw conflict("TikTok Shop 发布至少需要一张处理完成的商品图");
         }
 
-        TikTokProductDescription.PreparedDescription description = request.containsKey("listingTemplateSnapshot")
-                ? descriptionBuilder.prepare(capture, images, connection,
-                    com.yingdao.aicommerce.product.application.ProductListingTemplateService.publicationDescription(capture, request))
-                : descriptionBuilder.prepare(capture, images, connection);
+        TikTokProductDescription.PreparedDescription description;
+        if (request.containsKey("listingTemplateSnapshot")) {
+            String listingDescription = ProductListingTemplateService.publicationDescription(capture, request);
+            if (salesLabels != null)
+                listingDescription = salesLabels.localizeDescription(listingDescription,
+                        ProductPrintProductionService.sizeMeasurements(capture, objectMapper));
+            description = descriptionBuilder.prepare(capture, images, connection, listingDescription);
+        } else {
+            description = descriptionBuilder.prepare(capture, images, connection);
+        }
         Map<String, Object> body = mutableMap(request.get("tiktokShopPayload"));
         body.remove("size_chart");
         if (sizeChart.present()) body.put("size_chart", sizeChart.payload());
@@ -203,7 +213,7 @@ public class TikTokShopOfficialPublishingProvider implements ProductPublishingPr
         body.put("package_weight", packageWeight(weightGrams));
         body.put("package_dimensions", packageDimensions(length, width, height));
         body.put("skus", buildSkus(capture, skus, request, warehouseId, stock,
-                uploaded.attributeImageBySkuKey()));
+                uploaded.attributeImageBySkuKey(), salesLabels));
         body.remove("product_attributes");
         putOptional(body, "product_attributes", productAttributes);
         putOptional(body, "brand_id", text(request.get("brandId")));
@@ -636,6 +646,12 @@ public class TikTokShopOfficialPublishingProvider implements ProductPublishingPr
                                         Map<String, Object> request, String warehouseId,
                                         int defaultStock,
                                         Map<String, String> attributeImageBySkuKey) {
+        return buildSkus(capture, skus, request, warehouseId, defaultStock, attributeImageBySkuKey, null);
+    }
+
+    private List<Map<String, Object>> buildSkus(ProductCapture capture, List<ProductCaptureSku> skus,
+                                        Map<String, Object> request, String warehouseId, int defaultStock,
+                                        Map<String, String> attributeImageBySkuKey, ProductPrintPhSalesLabels labels) {
         List<ProductCaptureSku> values = skus;
         if (values.isEmpty()) values = List.of();
         Map<String, Integer> stockBySku = skuStockMap(request.get("skuStocks"), values);
@@ -660,6 +676,7 @@ public class TikTokShopOfficialPublishingProvider implements ProductPublishingPr
             salesMatrix.add(normalized);
         }
         if (!hasExplicitSalesMapping) orderSourceSalesDimensions(salesMatrix, ProductPrintProductionService.directListing(request));
+        if (labels != null) labels.localize(salesMatrix);
         validateSalesAttributeMatrix(values, salesMatrix);
         attachAttributeImages(values, salesMatrix, attributeImageBySkuKey);
         List<Map<String, Object>> result = new ArrayList<>();

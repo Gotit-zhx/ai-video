@@ -35,13 +35,49 @@ record PrintSkuMatrix(List<ProductCaptureSku> skus, List<ProductCaptureImage> ga
                     java.util.HexFormat.of().withUpperCase().toHexDigits(~java.util.HexFormat.fromHexDigits(color.suffix()))));
         }
         var sizes = fullMatrix ? List.of("S", "M", "L", "XL", "2XL", "3XL") : List.of("S", "M", "L");
+        return build(capture, colors, sizes, multiStyle ? Map.of("A01", "Crew", "A12", "Slant") : Map.of());
+    }
+
+    static PrintSkuMatrix philippinePrint(ProductCapture capture) {
+        var colors = new ArrayList<Color>();
+        var compositions = new ArrayList<Map<String, Object>>();
+        var names = Map.of("A10", "弹力短袖", "A55", "圆领t恤");
+        var chinese = List.of("杏色","黑色","灰色","粉色","红色","白色");
+        var codes = List.of("APR","BK","GY","PK","RD","WH");
+        var sizes = List.of("S", "M", "L", "XL", "2XL", "3XL");
+        var sizeNames = List.of("Small", "Medium", "Large", "Extra Large", "Extra Extra Large", "Extra Extra Extra Large");
+        var measurements = new ArrayList<String>();
+        for (String code : List.of("A10", "A55")) {
+            var definitions = new ArrayList<Map<String, Object>>();
+            var sizeDefinitions = new ArrayList<Map<String, Object>>();
+            for (int i = 0; i < sizes.size(); i++) {
+                sizeDefinitions.add(Map.of("name", sizeNames.get(i), "sizeCode", sizes.get(i)));
+                measurements.add(names.get(code) + " · " + sizeNames.get(i) + "  Chest " + (66 + 2 * i)
+                        + " cm / Length " + (48 + 2 * i) + " cm / Shoulder " + (28 + i) + " cm / Sleeve " + (28 + i) + " cm");
+            }
+            for (int i = 0; i < codes.size(); i++) {
+                colors.add(new Color(code, chinese.get(i), codes.get(i), String.format("%08X", colors.size()+1)));
+                definitions.add(Map.of("name", chinese.get(i), "colorCode", codes.get(i), "sizes", sizeDefinitions));
+            }
+            compositions.add(Map.of("style", Map.of("styleCode", code, "name", names.get(code), "colors", definitions)));
+        }
+        capture.recapture(capture.getTitle(), capture.getDescription(), capture.getCategoryName(), capture.getBrandName(),
+                capture.getCurrency(), capture.getPriceMin(), capture.getPriceMax(), capture.getNormalizedData(),
+                new ObjectMapper().writeValueAsString(Map.of("printProductionTemplateId", "a10", "printCompositions", compositions,
+                        "printSizeMeasurements", measurements)));
+        return build(capture, colors, sizes, names);
+    }
+
+    private static PrintSkuMatrix build(ProductCapture capture, List<Color> colors, List<String> sizes,
+                                        Map<String, String> styleNames) {
+        boolean multiStyle = !styleNames.isEmpty();
         ObjectMapper json = new ObjectMapper();
         var skus = new ArrayList<ProductCaptureSku>();
         var images = new ArrayList<ProductCaptureImage>();
         images.add(image(capture, "main", "MAIN", 0, "{}"));
         for (Color color : colors) {
             var variants = new ArrayList<Map<String, Object>>();
-            String option = multiStyle ? (color.styleCode().equals("A01") ? "Crew" : "Slant") + " · " + color.name() : color.name();
+            String option = multiStyle ? styleNames.get(color.styleCode()) + " · " + color.name() : color.name();
             for (String size : sizes) {
                 String code = String.join("-", color.styleCode(), color.code(), size, color.suffix());
                 var attributes = new LinkedHashMap<String, String>();

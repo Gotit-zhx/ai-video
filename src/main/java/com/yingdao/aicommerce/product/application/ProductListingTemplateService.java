@@ -20,6 +20,7 @@ import java.util.regex.Pattern;
 /** Organization-scoped listing content, independent of print/design templates. */
 @Service
 public class ProductListingTemplateService {
+    static final String MEASUREMENT_HEADING = "\n\nSize measurements\n";
     private static final Pattern WORKFLOW_PUBLISH_KEY =
             Pattern.compile("wf-([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})-publish");
     public static final String SHOPEE_DESCRIPTION = """
@@ -168,7 +169,7 @@ public class ProductListingTemplateService {
         String description = useTemplateDescription ? template.description() : originalDescription(capture);
         var measurements = ProductPrintProductionService.sizeMeasurements(capture, json);
         if (!measurements.isEmpty()) {
-            description = description.stripTrailing() + "\n\nSize measurements\n" + String.join("\n", measurements);
+            description = description.stripTrailing() + MEASUREMENT_HEADING + String.join("\n", measurements);
         }
         snapshot.put("description", description);
         if (!scope.isEmpty()) snapshot.put("captureTemplateId", scope);

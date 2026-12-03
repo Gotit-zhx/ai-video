@@ -50,7 +50,7 @@ class TikTokShopOfficialPublishingProviderTest {
     }
 
     @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.CsvSource({"false,6", "true,6", "false,30", "false,60"})
+    @org.junit.jupiter.params.provider.CsvSource({"false,6", "true,6", "false,30", "false,60", "false,72"})
     void oneV2ProductSendsAndReadsBackAllSkusOnFirstListing(boolean useAiTitle, int skuCount) {
         var authorization = mock(ShopAuthorizationService.class);
         var client = mock(TikTokShopOfficialClient.class);
@@ -58,11 +58,11 @@ class TikTokShopOfficialPublishingProviderTest {
         var imageMapper = mock(ProductCaptureImageMapper.class);
         var downloader = mock(MarketplaceImageDownloader.class);
         var provider = provider(authorization, client, skuMapper, imageMapper, downloader);
-        var seed = capture();
+        var seed = skuCount == 72 ? capture("print-production-multistyle") : capture();
         var capture = useAiTitle ? seed.forListing("", seed.getDescription(), seed.getCurrency(), seed.getPriceMin(), seed.getBrandName()) : seed;
         var titles = mock(com.yingdao.aicommerce.product.application.ProductListingTitleService.class);
         org.springframework.test.util.ReflectionTestUtils.setField(provider, "listingTitles", titles);
-        var matrix = PrintSkuMatrix.create(capture, skuCount);
+        var matrix = skuCount == 72 ? PrintSkuMatrix.philippinePrint(capture) : PrintSkuMatrix.create(capture, skuCount);
         var assets = matrix.imageAssets(capture);
         org.springframework.test.util.ReflectionTestUtils.setField(provider, "mainImageAssets", assets);
         var connection = connection("LOCAL", "PH");
@@ -98,6 +98,10 @@ class TikTokShopOfficialPublishingProviderTest {
                 Map.of("data", Map.of("id", "product-1", "status", "ACTIVATE", "skus", remote.get())));
         var request = publishRequest();
         request.put("printDirectListing", true);
+        if (skuCount == 72) {
+            var measurements = com.yingdao.aicommerce.product.application.ProductPrintProductionService.sizeMeasurements(capture, json);
+            request.put("listingTemplateSnapshot", Map.of("description", "Stretch fabric.\n\nSize measurements\n" + String.join("\n", measurements)));
+        }
         request.put("skuStocks", matrix.stocks(12));
         request.put("printListingProfile", new com.yingdao.aicommerce.product.application.ProductPrintListingProfile(
                 "TIKTOK_SHOP", "PH", capture.getTitle(), new BigDecimal("259.00"), 12, "601302", "", "", List.of()));
@@ -132,6 +136,9 @@ class TikTokShopOfficialPublishingProviderTest {
 
         @SuppressWarnings("unchecked") ArgumentCaptor<Map<String, Object>> created = ArgumentCaptor.forClass(Map.class);
         verify(client, times(1)).apiPost(eq("/product/202309/products"), eq(connection), eq(Map.of()), created.capture());
+        @SuppressWarnings("unchecked") ArgumentCaptor<Map<String, Object>> check = ArgumentCaptor.forClass(Map.class);
+        verify(client).apiPost(eq("/product/202309/products/listing_check"), eq(connection), eq(Map.of()), check.capture());
+        assertThat(check.getValue().get("skus")).isEqualTo(created.getValue().get("skus"));
         verify(boundary, times(1)).enter();
         assertThat(created.getValue()).containsEntry("category_id", "601302").containsEntry("save_mode", "LISTING").containsEntry("title",
                 useAiTitle ? "Women Printed Short Sleeve Crew Neck Tee" : capture.getTitle());
@@ -140,14 +147,28 @@ class TikTokShopOfficialPublishingProviderTest {
                     List.of(Map.of("id", "neck-id", "values", List.of(Map.of("id", "crew-id")))));
         }
         if (!useAiTitle) verifyNoInteractions(titles);
+        if (skuCount == 72) {
+            String html = (String) created.getValue().get("description");
+            assertThat(html).contains("Stretch fabric.", "Stretch Tee · Small  Chest 66 cm / Length 48 cm / Shoulder 28 cm / Sleeve 28 cm",
+                    "Crew Neck Tee · Extra Extra Extra Large  Chest 76 cm / Length 58 cm / Shoulder 33 cm / Sleeve 33 cm")
+                    .doesNotContain("弹力短袖", "圆领t恤");
+            assertThat(html.split(" cm / Length ", -1)).hasSize(13);
+        }
         assertThat(remote.get().stream().map(sku -> sku.get("seller_sku")).toList())
                 .containsExactlyElementsOf(matrix.sellerSkus());
         var photosByOption = new java.util.LinkedHashMap<String, Object>();
         for (var sku : remote.get()) {
             var sales = json.convertValue(sku.get("sales_attributes"), new tools.jackson.core.type.TypeReference<List<Map<String,Object>>>() {});
             assertThat(sales.stream().map(a -> a.get("name")).toList())
-                    .containsExactly(skuCount == 60 ? "Style" : "Color", "Size");
+                    .containsExactly(skuCount >= 60 ? "Style" : "Color", "Size");
             var option = String.valueOf(sales.getFirst().get("value_name"));
+            if (skuCount == 72) {
+                String[] parts = sku.get("seller_sku").toString().split("-");
+                String garment = Map.of("A10", "Stretch Tee", "A55", "Crew Neck Tee").get(parts[0]);
+                String color = Map.of("APR","Apricot","BK","Black","GY","Gray","PK","Pink","RD","Red","WH","White").get(parts[1]);
+                assertThat(option).isEqualTo(garment + " - " + color);
+                assertThat(sales.get(1)).containsEntry("value_name", parts[2]);
+            }
             Object photo = sales.getFirst().get("sku_img");
             assertThat(photo).isNotNull();
             assertThat(photosByOption.computeIfAbsent(option, ignored -> photo)).isEqualTo(photo);
@@ -740,8 +761,12 @@ class TikTokShopOfficialPublishingProviderTest {
     }
 
     private ProductCapture capture() {
+        return capture("capture-key");
+    }
+
+    private ProductCapture capture(String key) {
         return new ProductCapture(
-                "org-1", "user-1", "capture-key", "fingerprint", "SHOPEE",
+                "org-1", "user-1", key, "fingerprint", "SHOPEE",
                 "https://shopee.ph/item-i.1.2", "source-shop", "2", "Summer shirt",
                 "Comfortable summer shirt", "Shirts", "", "PHP",
                 new BigDecimal("19.90"), new BigDecimal("21.90"), "{}", "{}");
