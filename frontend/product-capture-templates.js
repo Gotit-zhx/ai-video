@@ -60,7 +60,9 @@
   let canEdit=false, ready=false, busy=false, loaded=0, total=0;
   function lockControls(){
     all('.ct-editor input, .ct-editor select, .ct-editor button').forEach(node => {
-      if (!node.closest('.ct-settings-section') && !node.matches('[data-ct-listing-platform], [data-ct-listing-site-navigation]')) {
+      if (node.matches('.ct-size-open, #ct-size-close')) {
+        node.disabled = node.matches('.ct-size-open') && (busy || !ready);
+      } else if (!node.closest('.ct-settings-section') && !node.matches('[data-ct-listing-platform], [data-ct-listing-site-navigation]')) {
         node.disabled = busy || !canEdit || node.dataset.loading === 'true' || node.dataset.unavailable === 'true';
       }
     });
@@ -72,7 +74,7 @@
   function setBusy(value){busy=value;lockControls();}
   const current = () => templates.find(t => t.id === selected);
   const selectedStyles = new Map();
-  const collapsedSizeCharts = new Map();
+  const sizeDialog = $('size-dialog');
   const active = () => current().variants.find(style => style.id === selectedStyles.get(selected)) || current().variants[0];
 
 
@@ -88,7 +90,16 @@
     window.ProductListingTemplates?.mountInline($('listing-host'), scope);
   }
   function el(tag,className,text){const node=document.createElement(tag);if(className)node.className=className.split(' ').map(name=>'ct-'+name).join(' ');if(text!==undefined)node.textContent=text;return node;}
-  function toast(message){if(!message||!currentUser?.organizationId)return;$('toast').textContent=message;$('toast').hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').hidden=true,4500);}
+  function toast(message) {
+    if (!message || !currentUser?.organizationId) return;
+    clearTimeout(toastTimer);
+    const pageNotice = $('toast'), dialogNotice = $('size-feedback');
+    const notice = sizeDialog.open ? dialogNotice : pageNotice;
+    (sizeDialog.open ? pageNotice : dialogNotice).hidden = true;
+    notice.textContent = message;
+    notice.hidden = false;
+    toastTimer = setTimeout(() => { notice.hidden = true; }, 4500);
+  }
   function editState(template) {
     if (!edits.has(template.id)) edits.set(template.id, {revision: 0, saved: 0});
     return edits.get(template.id);
@@ -190,14 +201,8 @@
   function drawPalette(){const v=active();$('color-count').textContent=`(${v.colors.length})`;$('palette').replaceChildren();v.colors.filter(c=>normalize(c.hex)).forEach(c=>{const swatch=el('span','palette-chip');swatch.style.backgroundColor=c.hex;swatch.title=`${c.name} ${c.hex}`;$('palette').append(swatch);});drawList();lockControls();}
   function drawColors(){
     const container=$('colors');
-    if (container.dataset.styleScope) {
-      collapsedSizeCharts.set(container.dataset.styleScope, new Set(
-        [...container.querySelectorAll('.ct-size-section:not([open])')].map(section => section.dataset.colorId)));
-    }
+    closeSizeDialog();
     container.replaceChildren();const v=active();
-    const scope = current().id + '/' + v.id;
-    container.dataset.styleScope = scope;
-    const collapsed = collapsedSizeCharts.get(scope);
     v.colors.forEach((c,i)=>{const row=el('div','color-row');const swatch=el('input');swatch.type='color';swatch.value=c.hex||'#FFFFFF';swatch.setAttribute('aria-label',`选择第 ${i+1} 个颜色`);
       const name=el('input');name.value=c.name;name.placeholder='颜色名称';name.maxLength=24;name.setAttribute('aria-label',`第 ${i+1} 个颜色名称`);
       const code=el('input');code.value=c.colorCode||'';code.placeholder='如：BK';code.maxLength=16;code.spellcheck=false;code.setAttribute('aria-label',`第 ${i+1} 个颜色编码`);
@@ -207,9 +212,7 @@
       const update=(value)=>{const valid=normalize(value);error.hidden=!!valid;hex.setAttribute('aria-invalid',String(!valid));c.hex=valid||value;if(valid)swatch.value=valid;changed();drawPalette();return valid;};
       swatch.oninput=()=>{hex.value=swatch.value.toUpperCase();update(hex.value);};name.oninput = () => {
         c.name = name.value;
-        for (const label of container.querySelectorAll('[data-size-color-label]')) {
-          if (label.dataset.sizeColorLabel === c.id) label.textContent = colorName(c, i);
-        }
+        sizesButton.setAttribute('aria-label', colorName(c, i) + ' · ' + sizesButton.textContent);
         changed(); drawPalette();
       };hex.oninput=()=>update(hex.value);hex.onblur=()=>{const valid=normalize(hex.value);if(valid)hex.value=valid;};
       const pick=el('button');pick.type='button';pick.innerHTML=icon('pipette');pick.title='从屏幕取色';pick.setAttribute('aria-label',`为第 ${i+1} 个颜色取色`);pick.onclick=async()=>{
@@ -219,7 +222,14 @@
       const remove=el('button');remove.type='button';remove.innerHTML=icon('close');remove.title='删除颜色';remove.setAttribute('aria-label',`删除第 ${i+1} 个颜色`);remove.onclick=()=>{v.colors=v.colors.filter(item=>item.id!==c.id);changed();drawColors();};
       row.append(swatch,name,code,hex,pick,remove,error);
       const item = el('div', 'color-item');
-      item.append(row, colorSizesSection(c, i, !collapsed?.has(c.id)));
+      const sizesButton = el('button', 'text-button size-open', canEdit ? '配置尺码' : '查看尺码');
+      sizesButton.type = 'button';
+      sizesButton.dataset.colorId = c.id;
+      sizesButton.setAttribute('aria-label', colorName(c, i) + ' · ' + sizesButton.textContent);
+      sizesButton.setAttribute('aria-haspopup', 'dialog');
+      sizesButton.setAttribute('aria-controls', sizeDialog.id);
+      sizesButton.onclick = () => openSizeDialog(c, i, sizesButton);
+      item.append(row, sizesButton);
       container.append(item);
     });
     if(!v.colors.length)container.append(el('p','empty-list','暂无颜色'));drawPalette();
@@ -240,12 +250,6 @@
 
   function colorName(color, index) {
     return color.name.trim() || `颜色 ${index + 1}`;
-  }
-
-  function sizeColorLabel(color, index) {
-    const label = el('span', '', colorName(color, index));
-    label.dataset.sizeColorLabel = color.id;
-    return label;
   }
 
   function sizeIdentity(row) {
@@ -281,16 +285,33 @@
     return {ready, drafts};
   }
 
-  function colorSizesSection(color, index, open) {
-    const section = el('details', 'size-section');
-    section.dataset.colorId = color.id;
-    section.open = open;
-    const summary = el('summary', 'size-summary');
-    const sizeCount = el('span');
-    summary.append(sizeColorLabel(color, index), ' · ', sizeCount);
+  function clearClosedSizeDialog() {
+    if (sizeDialog.open) return;
+    $('size-content').replaceChildren();
+    $('size-title').textContent = '';
+    $('size-feedback').hidden = true;
+    $('size-feedback').textContent = '';
+  }
+  function closeSizeDialog() {
+    if (sizeDialog.open) sizeDialog.close();
+    clearClosedSizeDialog();
+  }
+  sizeDialog.onclose = clearClosedSizeDialog;
+  $('size-close').onclick = closeSizeDialog;
+  sizeDialog.oncancel = event => {
+    event.preventDefault();
+    closeSizeDialog();
+  };
+
+  function openSizeDialog(color, index, opener) {
+    if (busy || !ready || sizeDialog.open) return;
+    const content = $('size-content');
+    $('size-title').textContent = colorName(color, index) + ' · 尺码';
+    const sizeCount = el('p', 'size-summary');
     const toolbar = el('div', 'size-toolbar');
     const add = el('button', 'text-button', '添加尺码');
     add.type = 'button';
+    add.hidden = !canEdit;
     const rows = el('div', 'size-rows');
     const picker = el('details', 'size-copy');
     const choices = el('div', 'size-choices');
@@ -312,7 +333,7 @@
     const allColors = checkbox('all', '所有其他颜色');
     const targets = new Map();
     active().colors.forEach((other, position) => {
-      if (other !== color) targets.set(other, checkbox(other.id, sizeColorLabel(other, position)));
+      if (other !== color) targets.set(other, checkbox(other.id, colorName(other, position)));
     });
     const selectedColors = () => [...targets.keys()].filter(item => targets.get(item).checked);
     const updateCopy = () => {
@@ -340,7 +361,6 @@
       updateCopy();
     };
     picker.ontoggle = updateCopy;
-    section.addEventListener('size-choices-changed', updateCopy);
     copy.onclick = () => {
       const destinations = selectedColors();
       const rows = sizeChart(color.sizes).ready;
@@ -361,9 +381,10 @@
       }
       for (const [item, next] of copies) item.sizes = next;
       changed();
-      drawColors();
-      [...$('colors').querySelectorAll('details')].find(item => item.dataset.colorId === color.id)
-        ?.querySelector('summary')?.focus();
+      for (const input of targets.values()) input.checked = false;
+      picker.open = false;
+      updateCopy();
+      picker.querySelector('summary').focus();
       toast(`已复制尺码到 ${destinations.length} 个颜色`);
     };
     add.onclick = () => {
@@ -383,25 +404,19 @@
       if (pending) parts.push(`${pending} 行待填写`);
       sizeCount.textContent = parts.join(' · ');
     };
-    const refreshChoices = () => {
-      for (const other of $('colors').querySelectorAll('.ct-size-section')) {
-        other.dispatchEvent(new Event('size-choices-changed'));
-      }
-    };
-    const render = () => {
+    const update = () => {
       updateSummary();
       updateCopy();
-      if (section.isConnected) refreshChoices();
-      drawSizes(color.sizes, rows, add, render, (membershipChanged) => {
-        updateSummary();
-        if (membershipChanged) refreshChoices();
-        else updateCopy();
-      });
+    };
+    const render = () => {
+      update();
+      drawSizes(color.sizes, rows, add, render, update);
     };
     toolbar.append(add, picker);
-    section.append(summary, toolbar, rows);
+    content.replaceChildren(sizeCount, toolbar, rows);
     render();
-    return section;
+    opener.focus({preventScroll: true});
+    sizeDialog.showModal();
   }
 
   function drawSizes(sizes, container, add, render, updateSummary) {
@@ -424,7 +439,7 @@
           input.maxLength = key === 'name' ? 24 : 16;
           if (key === 'sizeCode') {
             input.spellcheck = false;
-            input.onblur = () => { input.value = size[key] = input.value.trim().toUpperCase(); updateSummary(false); };
+            input.onblur = () => { input.value = size[key] = input.value.trim().toUpperCase(); updateSummary(); };
           }
         } else {
           input.type = 'number';
@@ -434,7 +449,6 @@
           input.step = '0.01';
         }
         input.oninput = () => {
-          const hadSizes = sizeChart(sizes).ready.length > 0;
           if (row.hasAttribute('data-placeholder')) {
             if (!input.value.trim()) return;
             size.id = uid();
@@ -443,7 +457,7 @@
             row.append(remove);
           }
           size[key] = placeholder ? input.value : input.value === '' ? null : input.valueAsNumber;
-          updateSummary(hadSizes !== (sizeChart(sizes).ready.length > 0));
+          updateSummary();
           changed();
         };
         label.append(input);
@@ -453,6 +467,7 @@
       remove.type = 'button';
       remove.innerHTML = icon('close');
       remove.title = '删除尺码';
+      remove.hidden = !canEdit;
       remove.setAttribute('aria-label', `删除第 ${index + 1} 个尺码`);
       remove.onclick = () => {
         sizes.splice(index, 1);
@@ -754,9 +769,6 @@
     window.ProductListingTemplates?.unmountInline();templates=[newTemplate()];selected=templates[0].id;
     selectedListingSites.clear();
     selectedStyles.clear();
-    delete $('colors').dataset.styleScope;
-    collapsedSizeCharts.clear();
-    delete $('colors').dataset.styleScope;
     selectListingPlatform('SHOPEE');
     $('load-more-templates').hidden=true;drawEditor();drawList();lockControls();$('save-state').textContent='';
   }
@@ -783,7 +795,10 @@
   }
   window.addEventListener('heyi:commerce-section-entered', event => {
     if (event.detail.route === 'product-capture-templates') void enter();
-    else window.ProductListingTemplates?.unmountInline();
+    else {
+      closeSizeDialog();
+      window.ProductListingTemplates?.unmountInline();
+    }
   });
   window.addEventListener('heyi:company-reset',reset);
   drawEditor();drawList();lockControls();
