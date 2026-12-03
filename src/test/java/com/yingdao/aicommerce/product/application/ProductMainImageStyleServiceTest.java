@@ -191,9 +191,12 @@ class ProductMainImageStyleServiceTest {
         return rows;
     }
 
-    @Test void theTwoColorCallsReceiveOnlyTheirOwnFaceAndCompletedFaceIsReused() {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void theTwoColorCallsReceiveOnlyTheirOwnFaceAndCompletedFaceIsReused(boolean hasPrintMaster) {
         var pair = new ProductPrintImagePlan.Slot("颜色 · 红", List.of(), "面料改为红色",
-                ProductPrintImagePlan.PAIRED_COLOR, "back-print-png", "front-plain-png");
+                ProductPrintImagePlan.PAIRED_COLOR, "back-print-png", "front-plain-png",
+                hasPrintMaster ? new ProductPrintImagePlan.Artwork(null, "back-master") : null);
         var plan = new ProductPrintImagePlan("仅背印", List.of(pair));
         var work = plan.work();
         var rows = new ArrayList<Map<String, Object>>();
@@ -206,6 +209,7 @@ class ProductMainImageStyleServiceTest {
             row.put("size", slot.size());
             row.put("prompt", slot.prompt());
             row.put("source_key", slot.sourceKey());
+            row.put("reference_key", slot.referenceKey());
             rows.add(row);
         }
         when(workflow.getCaptureId()).thenReturn("capture");
@@ -219,9 +223,15 @@ class ProductMainImageStyleServiceTest {
         var back = new CommerceDesignImageGateway.Reference("image/png", "YmFjaw==");
         when(archive.read("org", "front-plain-png")).thenReturn(front);
         when(archive.read("org", "back-print-png")).thenReturn(back);
+        var master = new CommerceDesignImageGateway.Reference("image/png", "YXJ0d29yaw==");
+        when(archive.read("org", "back-master")).thenReturn(master);
         assertFalse(service.ensureReady(workflow, capture));
         verify(gateway).generateSkuFlatlay(work.slots().get(1).prompt(), (String) rows.get(1).get("id"), model, front);
-        verify(gateway).generateSkuFlatlay(work.slots().get(2).prompt(), (String) rows.get(2).get("id"), model, back);
+        if (hasPrintMaster) {
+            verify(gateway).generateSkuFlatlay(work.slots().get(2).prompt(), (String) rows.get(2).get("id"), model, List.of(back, master));
+        } else {
+            verify(gateway).generateSkuFlatlay(work.slots().get(2).prompt(), (String) rows.get(2).get("id"), model, back);
+        }
         verifyNoMoreInteractions(gateway);
         rows.get(1).put("status", "READY");
         rows.get(2).put("status", "SUBMITTING");
@@ -280,6 +290,13 @@ class ProductMainImageStyleServiceTest {
                 () -> service.ensureReady(workflow, capture));
         assertTrue(rejection.getMessage().contains("原样返回"));
         verify(db).update(contains("SET status='FAILED'"), contains("原样返回"), eq(rows.getFirst().get("id")));
+        rows.get(1).put("source_key", "confirmed-front");
+        rows.get(2).put("size", ProductPrintImagePlan.FLATLAY_ART);
+        rows.get(2).put("reference_key", rows.get(2).get("storage_key"));
+        var artworkEcho = assertThrows(com.yingdao.aicommerce.common.exception.BusinessException.class,
+                () -> service.ensureReady(workflow, capture));
+        assertTrue(artworkEcho.getMessage().contains("原样返回了印花原稿"));
+        verify(db).update(contains("SET status='FAILED'"), contains("原样返回了印花原稿"), eq(rows.getFirst().get("id")));
         verify(archive, times(1)).store(eq("org"), any(byte[].class));
         verifyNoInteractions(gateway);
     }

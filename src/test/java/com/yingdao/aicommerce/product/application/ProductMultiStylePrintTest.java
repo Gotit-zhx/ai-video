@@ -343,15 +343,29 @@ class ProductMultiStylePrintTest {
     }
 
     @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
-    void freezesShopWarehouseAndSharedPlatformOfferWithExactlyTheSelectedGarments(boolean both) {
+    @org.junit.jupiter.params.provider.CsvSource({"false,false", "true,false", "true,true"})
+    void freezesShopWarehouseAndSharedPlatformOfferWithExactlyTheSelectedGarments(boolean both, boolean backPrint) throws Exception {
         var tiktok = new ProductPrintListingProfile("TIKTOK_SHOP", "PH", "TikTok product", new BigDecimal("199"),
                 12, "456", "", "", List.of());
         var shared = Map.of("material", "混纺", "sleeveType","Set-in", "neckline", "Crew neck");
-        when(templates.requirePrintBase("template", user)).thenReturn(new ProductCaptureTemplateService.View("template",
-                3, "Shirts", "", List.of(style("tee", "Classic", "A12", sizes, List.of(offer, tiktok)), vest), false, shared));
+        var firstStyle = style("tee", "Classic", "A12", sizes, List.of(offer, tiktok));
         var settings = both ? selection : new ProductPrintProductionService.Settings("art", "template", 3L, true, List.of("vest"));
-        var draft = production.prepare("source", settings, both ? List.of(vestImage, teeImage) : List.of(vestImage), user);
+        List<MultipartFile> backImages = List.of();
+        var selectedStyles = List.of(firstStyle, vest);
+        if (backPrint) {
+            selectedStyles = List.of(withBack(firstStyle), withBack(vest));
+            var print = (ProductPrintCaptureService) ReflectionTestUtils.getField(production, "print");
+            when(print.results("source", user)).thenReturn(List.of(
+                    new CommerceSampleService.CaptureResult("i1", "art", "READY", "/front", "", false),
+                    new CommerceSampleService.CaptureResult("i2", "back-art", "READY", "/back", "", false)));
+            settings = new ProductPrintProductionService.Settings("art", "template", 3L, true, List.of("vest", "tee"),
+                    List.of(new ProductPrintProductionService.SideSelection("tee", "art", "back-art"),
+                            new ProductPrintProductionService.SideSelection("vest", null, "back-art")));
+            backImages = List.of(png(0x779900), png(0x1199CC));
+        }
+        when(templates.requirePrintBase("template", user)).thenReturn(new ProductCaptureTemplateService.View(
+                "template", 3, "Shirts", "", selectedStyles, false, shared));
+        var draft = production.prepare("source", settings, both ? List.of(vestImage, teeImage) : List.of(vestImage), backImages, user);
         for (var profile : ProductPrintListingProfile.profiles(saved.get(),json)) {
             assertEquals(shared, profile.fixedAttributes());
             assertEquals("混纺", profile.material());
@@ -370,6 +384,10 @@ class ProductMultiStylePrintTest {
         when(config.effectiveLivePublishing()).thenReturn(true);
         var workflows = new ProductPublishWorkflowService(workflowMapper, captureMapper, mock(ProductImageProcessingJobMapper.class),
                 mock(ProductPublishAuditMapper.class), shops, captures, config, json);
+        var masters = mock(CommerceSampleService.class);
+        when(masters.captureArtworkKey("org", "source", "art")).thenReturn("master-front");
+        when(masters.captureArtworkKey("org", "source", "back-art")).thenReturn("master-back");
+        ReflectionTestUtils.setField(workflows, "printSamples", masters);
         var listings = mock(ProductListingTemplateService.class);
         when(listings.snapshot("org", "TIKTOK", saved.get())).thenReturn(Map.of("captureTemplateId", "template", "description", "Shared details"));
         ReflectionTestUtils.setField(workflows, "listingTemplates", listings);
@@ -387,6 +405,16 @@ class ProductMultiStylePrintTest {
         var inserted = ArgumentCaptor.forClass(ProductPublishWorkflow.class);
         verify(workflowMapper).insert(inserted.capture());
         var frozen = workflows.request(inserted.getValue());
+        if (backPrint) {
+            var colorPairs = ProductPrintImagePlan.read(frozen, json).slots().stream()
+                    .filter(slot -> ProductPrintImagePlan.PAIRED_COLOR.equals(slot.size())).toList();
+            assertEquals(10, colorPairs.size());
+            assertTrue(colorPairs.stream().allMatch(slot -> "master-back".equals(slot.artwork().backKey())));
+            assertEquals(5, colorPairs.stream().filter(slot -> "master-front".equals(slot.artwork().frontKey())).count());
+            assertEquals(5, colorPairs.stream().filter(slot -> slot.artwork().frontKey() == null).count());
+            verify(masters).captureArtworkKey("org", "source", "art");
+            verify(masters).captureArtworkKey("org", "source", "back-art");
+        }
         assertEquals(draft.printSkus(), result.workflow().printSkus());
         assertEquals("warehouse-shop-template", frozen.get("warehouseId"));
         assertFalse(frozen.containsKey("categoryId"));
@@ -402,6 +430,7 @@ class ProductMultiStylePrintTest {
         assertTrue(outgoing.stream().allMatch(row -> row.getStock() == 12 && row.getPrice().compareTo(tiktok.price()) == 0));
         when(workflowMapper.findByIdempotency("org", "multi-workflow-123")).thenReturn(inserted.getValue());
         assertFalse(workflows.create(draft.id(), request, "multi-workflow-123", user).created());
+        verifyNoMoreInteractions(masters);
         verify(warehouses, times(1)).config("org", "tk-shop", CommerceModule.CAPTURE, "template");
     }
 

@@ -126,6 +126,26 @@ class CommerceDesignImageGatewayTest {
         server.verify();
     }
 
+    @Test void printedFlatlaySendsLayoutThenFullResolutionArtworkToTheImageProvider() {
+        var builder = RestClient.builder();
+        var server = MockRestServiceServer.bindTo(builder).build();
+        var adapter = new CommerceDesignImageGateway(builder, "http://runtime", "internal-test");
+        var model = new ModelConfigService.RuntimeModelConnection("capture", "https://model.example", "gpt-image-2.6",
+                "OPENAI_COMPATIBLE", "CUSTOM", "unit-only");
+        var layout = new CommerceDesignImageGateway.Reference("image/png", "bGF5b3V0");
+        var master = new CommerceDesignImageGateway.Reference("image/png", "cHJpbnQ=");
+        server.expect(requestTo("http://runtime/v1/images/generate"))
+                .andExpect(jsonPath("$.references.length()").value(2))
+                .andExpect(jsonPath("$.references[0].dataBase64").value(layout.dataBase64()))
+                .andExpect(jsonPath("$.references[1].dataBase64").value(master.dataBase64()))
+                .andExpect(jsonPath("$.background").value("transparent"))
+                .andExpect(jsonPath("$.outputFormat").value("png"))
+                .andExpect(jsonPath("$.progressRequestId").value("back_face_with_art"))
+                .andRespond(withSuccess("{\"result\":{\"url\":\"https://result.example/back.png\"}}", MediaType.APPLICATION_JSON));
+        adapter.generateSkuFlatlay("背面印花", "back_face_with_art", model, List.of(layout, master));
+        server.verify();
+    }
+
     @Test void detailGridHasItsOwnTwoReferenceHighResolutionContract(){
         var builder=RestClient.builder();var server=MockRestServiceServer.bindTo(builder).build();
         var adapter=new CommerceDesignImageGateway(builder,"http://runtime","internal-test");
