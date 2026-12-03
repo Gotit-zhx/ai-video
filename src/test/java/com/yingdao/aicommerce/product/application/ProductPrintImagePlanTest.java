@@ -122,6 +122,9 @@ class ProductPrintImagePlanTest {
                 assertEquals("front-png", work.slots().get(pair.front()).sourceKey());
                 assertEquals("back-png", work.slots().get(pair.back()).sourceKey());
                 assertTrue(work.slots().get(pair.front()).prompt().contains("正面"));
+                assertEquals(ProductPrintImagePlan.FLATLAY_FACE, work.slots().get(pair.back()).size());
+                assertTrue(work.slots().get(pair.back()).prompt().contains("透明 PNG"));
+                assertFalse(work.slots().get(pair.back()).prompt().contains("保持原版型、角度、背景"));
                 assertTrue(work.slots().get(pair.back()).prompt().contains("背面"));
             }
             var skus = upload(plan, detail.skus());
@@ -130,6 +133,14 @@ class ProductPrintImagePlanTest {
             assertEquals(skus.get(2).getImageUrl(), skus.get(3).getImageUrl());
             assertNotEquals(skus.get(0).getImageUrl(), skus.get(2).getImageUrl());
         }
+    }
+
+    @Test void originalPairSnapshotsKeepTheirHistoricModelPromptsAndDurableChildJobIds() {
+        var old = new ProductPrintImagePlan.Slot("颜色 · 红", List.of(), "红色规格图", "PRINT_COLOR_PAIR", "back", "front");
+        var face = new ProductPrintImagePlan("历史任务", List.of(old)).work().slots().get(2);
+        var original = new ProductPrintImagePlan.Slot("颜色 · 红 · 背面", List.of(),
+                "只展示参考图中的背面。已有印花完全保留；原本素色的区域保持素色。\n红色规格图", "PRINT_COMPOSITION_1", null, "back");
+        assertEquals(original.jobId("org", "capture", 2, json), face.jobId("org", "capture", 2, json));
     }
 
     @Test void additionalBackBlankWithoutABackPrintKeepsColorImagesSingleSided() {

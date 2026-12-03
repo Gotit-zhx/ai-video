@@ -109,6 +109,23 @@ class CommerceDesignImageGatewayTest {
         adapter.generateProductPreview("白底商品效果图","ordinary_preview",model,List.of());
         server.verify();
     }
+    @Test void skuFlatlayRequestsAnIsolatedGarmentFromExactlyOneConfirmedFace() {
+        var builder=RestClient.builder();var server=MockRestServiceServer.bindTo(builder).build();
+        var adapter=new CommerceDesignImageGateway(builder,"http://runtime","internal-test");
+        var model=new ModelConfigService.RuntimeModelConnection("capture","https://model.example","gpt-image-2.6","OPENAI_COMPATIBLE","CUSTOM","unit-only");
+        var input=new CommerceDesignImageGateway.Reference("image/png","Z2FybWVudA==");
+        server.expect(requestTo("http://runtime/v1/images/generate"))
+                .andExpect(jsonPath("$.references.length()").value(1))
+                .andExpect(jsonPath("$.references[0].dataBase64").value(input.dataBase64()))
+                .andExpect(jsonPath("$.background").value("transparent"))
+                .andExpect(jsonPath("$.outputFormat").value("png"))
+                .andExpect(jsonPath("$.quality").value("medium"))
+                .andExpect(jsonPath("$.progressRequestId").value("color_back_1"))
+                .andRespond(withSuccess("{\"result\":{\"url\":\"https://result.example/back.png\"}}", MediaType.APPLICATION_JSON));
+        adapter.generateSkuFlatlay("单件背面平铺", "color_back_1", model, input);
+        server.verify();
+    }
+
     @Test void detailGridHasItsOwnTwoReferenceHighResolutionContract(){
         var builder=RestClient.builder();var server=MockRestServiceServer.bindTo(builder).build();
         var adapter=new CommerceDesignImageGateway(builder,"http://runtime","internal-test");

@@ -152,6 +152,7 @@ public class ProductMainImageStyleService {
                 boolean joined = false;
                 for (var pair : work.pairs()) {
                     var output = jobs.get(pair.output());
+                    if ("FAILED".equals(output.get("status"))) throw conflict((String)output.get("error_message"));
                     if (!"READY".equals(output.get("status")) && "READY".equals(jobs.get(pair.front()).get("status"))
                             && "READY".equals(jobs.get(pair.back()).get("status"))) {
                         finishColorPair(workflow.getOrganizationId(), output, jobs.get(pair.front()), jobs.get(pair.back()));
@@ -159,7 +160,7 @@ public class ProductMainImageStyleService {
                     }
                 }
                 boolean allGenerated = processPrintJobs(workflow, jobs.stream()
-                        .filter(job -> !ProductPrintImagePlan.PAIRED_COLOR.equals(job.get("size"))).toList());
+                        .filter(job -> !ProductPrintImagePlan.colorPair(job.get("size"))).toList());
                 return allGenerated && !joined;
             }
             var job = printJob(workflow);
@@ -182,7 +183,22 @@ public class ProductMainImageStyleService {
     private void finishColorPair(String org, Map<String, Object> output, Map<String, Object> front, Map<String, Object> back) {
         byte[] left = Base64.getDecoder().decode(archive.read(org, (String) front.get("storage_key")).dataBase64());
         byte[] right = Base64.getDecoder().decode(archive.read(org, (String) back.get("storage_key")).dataBase64());
-        var combined = archive.store(org, ProductPrintFaceSheet.compose(left, right));
+        byte[] sheet;
+        if (ProductPrintImagePlan.PAIRED_COLOR.equals(output.get("size"))) {
+            try {
+                if (Objects.equals(front.get("storage_key"), front.get("source_key"))
+                        || Objects.equals(back.get("storage_key"), back.get("source_key")))
+                    throw new IllegalArgumentException("图片模型原样返回了排版参考图");
+                sheet = ProductPrintFaceSheet.composeGarments(left, right);
+            } catch (IllegalArgumentException invalid) {
+                String reason = "正反面规格图未通过平铺检查：" + invalid.getMessage();
+                fail((String)output.get("id"), reason);
+                throw conflict(reason);
+            }
+        } else {
+            sheet = ProductPrintFaceSheet.compose(left, right);
+        }
+        var combined = archive.store(org, sheet);
         db.update("""
                 UPDATE product_main_image_jobs SET status='READY',storage_key=?,updated_at=NOW(6)
                 WHERE id=? AND organization_id=? AND status='PREPARED'
@@ -398,7 +414,7 @@ public class ProductMainImageStyleService {
                 garment = slot.sourceKey();
             }
             String reference = slot.referenceKey() == null ? garment : slot.referenceKey();
-            if (ProductPrintImagePlan.PAIRED_COLOR.equals(slot.size()) && sideLayouts.stream().noneMatch(
+            if (ProductPrintImagePlan.colorPair(slot.size()) && sideLayouts.stream().noneMatch(
                     side -> Objects.equals(side.frontStorageKey(), slot.sourceKey()) && Objects.equals(side.backStorageKey(), reference)))
                 throw conflict("规格图正反面与已确认的版型不一致，请重新套版");
             if (slot.original()) archive.read(org, reference);
@@ -463,7 +479,7 @@ public class ProductMainImageStyleService {
 
     private List<CommerceDesignImageGateway.Reference> jobReferences(String org, Map<String, Object> job) {
         var source = archive.read(org, (String) job.get("source_key"));
-        return PRINT_COMPOSITION.equals(job.get("size")) ? List.of(source)
+        return PRINT_COMPOSITION.equals(job.get("size")) || ProductPrintImagePlan.FLATLAY_FACE.equals(job.get("size")) ? List.of(source)
                 : List.of(source, archive.read(org, (String) job.get("reference_key")));
     }
 
@@ -471,6 +487,7 @@ public class ProductMainImageStyleService {
             ModelConfigService.RuntimeModelConnection model, List<CommerceDesignImageGateway.Reference> references) {
         String prompt = (String) job.get("prompt");
         String size = (String) job.get("size");
+        if (ProductPrintImagePlan.FLATLAY_FACE.equals(size)) return gateway.generateSkuFlatlay(prompt, attemptId, model, references.getFirst());
         if (PRINT_COMPOSITION.equals(size)) return gateway.generatePrintListingMockup(prompt, attemptId, model, references.getFirst());
         if (size.startsWith(ProductPrintImagePlan.POSTER_PREFIX)) {
             ModelConfigService.requireCapturePrintModel(model);

@@ -220,8 +220,8 @@ class ProductMainImageStyleServiceTest {
         when(archive.read("org", "front-plain-png")).thenReturn(front);
         when(archive.read("org", "back-print-png")).thenReturn(back);
         assertFalse(service.ensureReady(workflow, capture));
-        verify(gateway).generatePrintListingMockup(work.slots().get(1).prompt(), (String) rows.get(1).get("id"), model, front);
-        verify(gateway).generatePrintListingMockup(work.slots().get(2).prompt(), (String) rows.get(2).get("id"), model, back);
+        verify(gateway).generateSkuFlatlay(work.slots().get(1).prompt(), (String) rows.get(1).get("id"), model, front);
+        verify(gateway).generateSkuFlatlay(work.slots().get(2).prompt(), (String) rows.get(2).get("id"), model, back);
         verifyNoMoreInteractions(gateway);
         rows.get(1).put("status", "READY");
         rows.get(2).put("status", "SUBMITTING");
@@ -252,23 +252,17 @@ class ProductMainImageStyleServiceTest {
         when(workflow.getRequestJson()).thenReturn(json.writeValueAsString(Map.of("printDirectListing", true, "executionMode", "LIVE",
                 ProductPrintImagePlan.SNAPSHOT, plan)));
         when(db.queryForList(contains("AND id IN"), any(Object[].class))).thenReturn(rows);
-        var colors = List.of(java.awt.Color.RED, java.awt.Color.BLUE);
-        for (int i = 0; i < colors.size(); i++) {
-            var image = new java.awt.image.BufferedImage(120, 100, java.awt.image.BufferedImage.TYPE_INT_RGB);
-            var graphics = image.createGraphics();
-            graphics.setColor(colors.get(i));
-            graphics.fillRect(0, 0, image.getWidth(), image.getHeight());
-            graphics.dispose();
-            var png = new java.io.ByteArrayOutputStream();
-            javax.imageio.ImageIO.write(image, "png", png);
+        for (int i = 0; i < 2; i++) {
+            byte[] png = ProductPrintFaceSheetTest.shirt(i == 0 ? 1 : 2, i != 0, java.awt.Color.RED);
             when(archive.read("org", i == 0 ? "front" : "back")).thenReturn(new CommerceDesignImageGateway.Reference(
-                    "image/png", Base64.getEncoder().encodeToString(png.toByteArray())));
+                    "image/png", Base64.getEncoder().encodeToString(png)));
         }
         when(archive.store(eq("org"), any(byte[].class))).thenAnswer(call -> {
             var combined = javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(call.getArgument(1, byte[].class)));
             assertEquals(combined.getWidth(), combined.getHeight());
             assertEquals(java.awt.Color.RED.getRGB(), combined.getRGB(combined.getWidth()/4, combined.getHeight()/2));
-            assertEquals(java.awt.Color.BLUE.getRGB(), combined.getRGB(3*combined.getWidth()/4, combined.getHeight()/2));
+            assertEquals(java.awt.Color.WHITE.getRGB(), combined.getRGB(3*combined.getWidth()/4, combined.getHeight()/2));
+            assertEquals(java.awt.Color.RED.getRGB(), combined.getRGB(3*combined.getWidth()/4, combined.getHeight()*3/5));
             return new CommerceImageArchive.Archived("both", "hash", "image/png", 100);
         });
         when(db.update(contains("SET status='READY',storage_key="), eq("both"), eq(rows.getFirst().get("id")), eq("org")))
@@ -277,6 +271,15 @@ class ProductMainImageStyleServiceTest {
         assertEquals(1, service.progress(workflow).totalImages());
         assertEquals(1, service.progress(workflow).imageUrls().size());
         assertTrue(service.ensureReady(workflow, capture));
+        verify(archive, times(1)).store(eq("org"), any(byte[].class));
+        verifyNoInteractions(gateway);
+
+        rows.getFirst().put("status", "PREPARED");
+        rows.get(1).put("source_key", "front");
+        var rejection = assertThrows(com.yingdao.aicommerce.common.exception.BusinessException.class,
+                () -> service.ensureReady(workflow, capture));
+        assertTrue(rejection.getMessage().contains("原样返回"));
+        verify(db).update(contains("SET status='FAILED'"), contains("原样返回"), eq(rows.getFirst().get("id")));
         verify(archive, times(1)).store(eq("org"), any(byte[].class));
         verifyNoInteractions(gateway);
     }
