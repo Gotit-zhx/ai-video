@@ -72,7 +72,7 @@
   function setBusy(value){busy=value;lockControls();}
   const current = () => templates.find(t => t.id === selected);
   const selectedStyles = new Map();
-  const expandedSizeCharts = new Map();
+  const collapsedSizeCharts = new Map();
   const active = () => current().variants.find(style => style.id === selectedStyles.get(selected)) || current().variants[0];
 
 
@@ -191,14 +191,13 @@
   function drawColors(){
     const container=$('colors');
     if (container.dataset.styleScope) {
-      expandedSizeCharts.set(container.dataset.styleScope, new Set(
-        [...container.querySelectorAll('details[open]')].map(section => section.dataset.colorId)));
+      collapsedSizeCharts.set(container.dataset.styleScope, new Set(
+        [...container.querySelectorAll('.ct-size-section:not([open])')].map(section => section.dataset.colorId)));
     }
     container.replaceChildren();const v=active();
     const scope = current().id + '/' + v.id;
     container.dataset.styleScope = scope;
-    const firstChart = v.colors.find(c => sizeChart(c.sizes).ready.length);
-    const expanded = expandedSizeCharts.get(scope) || new Set(firstChart ? [firstChart.id] : []);
+    const collapsed = collapsedSizeCharts.get(scope);
     v.colors.forEach((c,i)=>{const row=el('div','color-row');const swatch=el('input');swatch.type='color';swatch.value=c.hex||'#FFFFFF';swatch.setAttribute('aria-label',`选择第 ${i+1} 个颜色`);
       const name=el('input');name.value=c.name;name.placeholder='颜色名称';name.maxLength=24;name.setAttribute('aria-label',`第 ${i+1} 个颜色名称`);
       const code=el('input');code.value=c.colorCode||'';code.placeholder='如：BK';code.maxLength=16;code.spellcheck=false;code.setAttribute('aria-label',`第 ${i+1} 个颜色编码`);
@@ -213,7 +212,9 @@
       };
       const remove=el('button');remove.type='button';remove.innerHTML=icon('close');remove.title='删除颜色';remove.setAttribute('aria-label',`删除第 ${i+1} 个颜色`);remove.onclick=()=>{v.colors=v.colors.filter(item=>item.id!==c.id);changed();drawColors();};
       row.append(swatch,name,code,hex,pick,remove,error);
-      container.append(row, colorSizesSection(c, i, expanded.has(c.id)));
+      const item = el('div', 'color-item');
+      item.append(row, colorSizesSection(c, i, !collapsed?.has(c.id)));
+      container.append(item);
     });
     if(!v.colors.length)container.append(el('p','empty-list','暂无颜色'));drawPalette();
   }
@@ -393,9 +394,15 @@
 
   function drawSizes(sizes, container, add, render, updateSummary) {
     container.replaceChildren();
-    if (!sizes.length) container.append(el('p', 'empty-list', '暂无尺码'));
-    sizes.forEach((size, index) => {
+    if (!sizes.length && !canEdit) {
+      container.append(el('p', 'empty-list', '暂无尺码'));
+      return;
+    }
+    // The first input row of an empty color is display-only until the user enters a value.
+    const visibleRows = sizes.length ? sizes : [{name: '', sizeCode: ''}];
+    visibleRows.forEach((size, index) => {
       const row = el('div', 'size-row');
+      if (!sizes.length) row.dataset.placeholder = 'true';
       for (const [key, title, placeholder] of sizeFields) {
         const label = el('label', '', title);
         const input = el('input');
@@ -416,6 +423,13 @@
         }
         input.oninput = () => {
           const hadSizes = sizeChart(sizes).ready.length > 0;
+          if (row.hasAttribute('data-placeholder')) {
+            if (!input.value.trim()) return;
+            size.id = uid();
+            sizes.push(size);
+            delete row.dataset.placeholder;
+            row.append(remove);
+          }
           size[key] = placeholder ? input.value : input.value === '' ? null : input.valueAsNumber;
           updateSummary(hadSizes !== (sizeChart(sizes).ready.length > 0));
           changed();
@@ -434,7 +448,7 @@
         render();
         (container.children[index]?.querySelector('input') || add).focus();
       };
-      row.append(remove);
+      if (!row.hasAttribute('data-placeholder')) row.append(remove);
       container.append(row);
     });
     lockControls();
@@ -729,7 +743,8 @@
     selectedListingSites.clear();
     selectedStyles.clear();
     delete $('colors').dataset.styleScope;
-    expandedSizeCharts.clear();
+    collapsedSizeCharts.clear();
+    delete $('colors').dataset.styleScope;
     selectListingPlatform('SHOPEE');
     $('load-more-templates').hidden=true;drawEditor();drawList();lockControls();$('save-state').textContent='';
   }

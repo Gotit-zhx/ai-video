@@ -267,8 +267,8 @@ test('A10 shows the saved color chart and can reuse it without copying empty dra
   assert.equal(white.open, true);
   assert.match(summary(white), /尺码（6）.*S、M、L、XL、2XL、3XL.*1 行待填写/);
   assert.match(summary(apricot), /尺码（0）.*6 行待填写/);
-  assert.equal(apricot.open, false);
-  apricot.open = true;
+  assert.equal(apricot.open, true);
+  assert.equal(section(h,'black').open, true);
   const source = apricot.querySelector('[aria-label="尺码来源"]');
   assert.deepEqual([...source.options].filter(o => o.value).map(o => o.value), ['white']);
   source.value = 'white';
@@ -301,6 +301,79 @@ test('A10 shows the saved color chart and can reuse it without copying empty dra
     .map(row=>[...row.querySelectorAll('input')].map(e=>e.value)), filled.map(s=>[s.name,s.sizeCode,String(s.chestCm),String(s.lengthCm),'',String(s.sleeveCm)]));
 });
 
+test('each color opens with its own editable size panel without adding unsaved sizes', async t => {
+  const template = storedTemplate();
+  const first = template.variants[0];
+  const medium = {id:'m', name:'Medium', sizeCode:'M', chestCm:102};
+  first.colors[0].sizes = [medium];
+  first.colors.push({id:'gray', name:'Gray', colorCode:'GY', hex:'#777777', sizes:[]});
+  const second = structuredClone(first);
+  Object.assign(second, {id:'crew', name:'Crew', styleCode:'B02', listingProfiles:[]});
+  template.variants.push(second);
+  const store = {template}, h = await workspace(t, store);
+  const panel = id => h.get('details[data-color-id="' + id + '"]');
+  const emptyRow = chart => {
+    const rows = chart.querySelectorAll('.ct-size-row');
+    assert.equal(rows.length, 1);
+    assert.deepEqual([...rows[0].querySelectorAll('input')].map(input => input.value), Array(6).fill(''));
+    assert.equal(rows[0].querySelector('button:not([hidden])'), null);
+    return rows[0];
+  };
+  const selectStyle = id => {
+    const picker = h.get('#ct-select-style');
+    picker.value = id;
+    picker.dispatchEvent(new h.document.defaultView.Event('change'));
+  };
+  const save = async () => { h.get('#ct-save').click(); await new Promise(setImmediate); };
+  for (const [id, name] of [['black','Black'],['gray','Gray']]) {
+    const chart = panel(id), item = chart.closest('.ct-color-item');
+    assert.ok(item, 'size panel belongs to its color');
+    const header = item.querySelector('.ct-color-row');
+    assert.equal(header.querySelector('input[placeholder="颜色名称"]').value, name);
+    assert.equal(header.nextElementSibling, chart);
+    assert.equal(chart.open, true);
+  }
+  emptyRow(panel('gray'));
+  panel('black').querySelector('summary').click();
+  selectStyle('crew');
+  assert.equal(panel('black').open, true);
+  assert.equal(panel('gray').open, true);
+  selectStyle('shirt');
+  assert.equal(panel('black').open, false);
+  await save();
+  assert.equal(h.writes.length, 0);
+
+  h.get('#ct-add-color').click();
+  const added = [...h.document.querySelectorAll('#ct-colors details')].at(-1);
+  assert.equal(added.open, true);
+  assert.equal(panel('black').open, false);
+  emptyRow(added);
+  const gray = panel('gray');
+  const firstMeasurement = emptyRow(gray).querySelector('input[type="number"]');
+  firstMeasurement.focus();
+  h.input(firstMeasurement, '9');
+  assert.equal(h.document.activeElement, gray.querySelector('input[type="number"]'));
+  h.input(h.document.activeElement, '95');
+  h.input(gray.querySelector('.ct-size-row input[placeholder="如 M"]'), 'S');
+  assert.equal(gray.querySelectorAll('.ct-size-row').length, 1);
+  await save();
+  const [blackSaved, graySaved, newSaved] = h.writes.at(-1).variants[0].colors;
+  assert.deepEqual(blackSaved.sizes, [medium]);
+  assert.equal(graySaved.sizes.length, 1);
+  assert.equal(graySaved.sizes[0].name, 'S');
+  assert.equal(graySaved.sizes[0].chestCm, 95);
+  assert.deepEqual(newSaved.sizes, []);
+  assert.deepEqual(h.writes.at(-1).variants[1].colors, second.colors);
+
+  gray.querySelector('.ct-size-row button').click();
+  emptyRow(gray);
+  await save();
+  assert.deepEqual(h.writes.at(-1).variants[0].colors.map(c => c.sizes), [[medium], [], []]);
+  const reopened = await workspace(t, store);
+  for (const chart of reopened.document.querySelectorAll('#ct-colors details')) assert.equal(chart.open, true);
+  emptyRow(reopened.get('details[data-color-id="gray"]'));
+});
+
 test('duplicate sizes, invalid codes and measurement-only drafts do not become copyable SKUs', async t => {
   const template = storedTemplate(), variant = template.variants[0];
   const draftRows = [
@@ -326,7 +399,7 @@ test('duplicate sizes, invalid codes and measurement-only drafts do not become c
   assert.match(color('white').querySelector('summary').textContent, /尺码（0）.*1 行待填写/);
   copyTo('all');
   assert.match(h.get('#ct-toast').textContent, /同名或同编码/);
-  assert.equal(color('apr').querySelector('.ct-size-row'), null);
+  assert.equal(color('apr').querySelector('.ct-size-row input').value, '');
   assert.equal(color('white').querySelector('input[maxlength="16"]').value, 'L');
   copyTo('apr');
   assert.equal(color('apr').querySelectorAll('.ct-size-row').length,1);
@@ -374,7 +447,7 @@ test('color size edits and copies preserve independent rows and legacy shared si
   const chest = root => root.querySelector('.ct-size-row input[type=number]');
   assert.equal(chest(scope(h, 'black')).value, '102');
   assert.equal(chest(scope(h, 'red')).value, '102');
-  assert.equal(chest(scope(h, 'gray')), null);
+  assert.equal(chest(scope(h, 'gray')).value, '');
 
   h.input(chest(scope(h, 'black')), '104');
   assert.equal(chest(scope(h, 'red')).value, '102');
