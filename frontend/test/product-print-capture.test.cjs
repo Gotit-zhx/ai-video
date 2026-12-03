@@ -826,3 +826,45 @@ test('a saved legacy print can explicitly request another face without guessing 
   assert.deepEqual(app.submissions.map(row=>row.sourceSide),['BACK']);
   assert.deepEqual(app.resultButtons().map(button=>button.dataset.result),['print-a','new-back']);
 });
+
+
+test('retrying archive keeps a recovered back print on the back even with a legacy reply', async t => {
+  const history = [{...result('a'), status: 'ARCHIVE_PENDING', sourceSide: 'BACK', imageUrl: null}];
+  const app = await workspace(t, result, history, {ready: [reversibleStyle], editable: [reversibleStyle]},
+    async () => ({id: 'print-a', status: 'READY', imageUrl: '/print-a.png', sourceSide: null}));
+  const retry = [...app.get('results').querySelectorAll('button')].find(button => button.textContent === '重试归档');
+  retry.click();
+  await flush();
+  await app.chooseStyle('both-sides');
+  assert.equal(app.get('edit-side').value, 'BACK');
+  assert.equal(app.get('side-print').value, 'print-a');
+  app.get('produce').click();
+  await flush();
+  assert.deepEqual((await readPngFixture(app.window, app.drafts[0].get('settings'))).printSides,
+    [{variantId: 'shirt', frontResultId: null, backResultId: 'print-a'}]);
+});
+
+test('retrying archive preserves a manually moved print and its unset original face', async t => {
+  const history = [{...result('a'), status: 'ARCHIVE_PENDING', sourceSide: 'BACK'}];
+  const app = await workspace(t, result, history, {ready: [reversibleStyle], editable: [reversibleStyle]},
+    async () => ({id: 'print-a', status: 'READY', imageUrl: '/print-a.png', sourceSide: 'BACK'}));
+  await app.chooseStyle('both-sides');
+  async function change(name, value) {
+    const select = app.get(name);
+    select.value = value;
+    select.dispatchEvent(new app.window.Event('change'));
+    await flush();
+  }
+  await change('side-print', '');
+  await change('edit-side', 'FRONT');
+  await change('side-print', 'print-a');
+  const retry = [...app.get('results').querySelectorAll('button')].find(button => button.textContent === '重试归档');
+  retry.click();
+  await flush();
+  assert.equal(app.get('edit-side').value, 'FRONT');
+  assert.equal(app.get('side-print').value, 'print-a');
+  app.get('produce').click();
+  await flush();
+  assert.deepEqual((await readPngFixture(app.window, app.drafts[0].get('settings'))).printSides,
+    [{variantId: 'shirt', frontResultId: 'print-a', backResultId: null}]);
+});

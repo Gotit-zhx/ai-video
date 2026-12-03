@@ -589,6 +589,12 @@
     }
   }
 
+  function saveRecoveredResult(previous, data) {
+    const saved = {...previous, ...data, imageId: previous.imageId, sourceSide: data.sourceSide ?? previous.sourceSide};
+    results.set(saved.id, saved);
+    return saved;
+  }
+
   async function archiveResult(result) {
     if (busy) return;
     const source = capture;
@@ -597,9 +603,10 @@
     try {
       const data = await request(`${endpoint}/results/${encodeURIComponent(result.id)}/archive`, {method: 'POST'});
       if (capture !== source) return;
-      results.set(result.id, {...data, imageId: result.imageId});
+      const saved = saveRecoveredResult(result, data);
       status('results-status', data.status === 'READY' ? '已归档' : '印花待归档，稍后可重试。');
-      if (data.imageUrl && (result.id === activeResult || !activeResult)) void showResult(data);
+      if (saved.imageUrl && saved.id === activeResult) void displayArtwork(saved);
+      else if (saved.imageUrl && !defaultResult) void showResult(saved);
     } catch (error) {
       if (capture === source) {
         await refreshResults();
@@ -624,7 +631,7 @@
         method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({confirmed: true})
       });
       if (capture !== source) return;
-      results.set(data.id, {...data, imageId: result.imageId});
+      saveRecoveredResult(result, data);
       await refreshResults(true);
     } catch (error) {
       if (capture === source) {

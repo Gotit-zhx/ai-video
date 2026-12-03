@@ -199,15 +199,16 @@ public class CommerceSampleService {
  View retryCaptureWithBanana(String id, boolean confirmed, PlatformPrincipal user) {
   if (!confirmed) throw error(HttpStatus.BAD_REQUEST, "请确认本次 Banana 提取费用");
   var saved = captureResultRow(id,user);
-  if (isBanana(saved.get("model_id"))) return collectView(id,user,true);
+  String parentId = (String)saved.get("parent_id");
+  String side = sourceSide(row(parentId,user));
+  if (isBanana(saved.get("model_id"))) return collectView(id,user,true).withSourceSide(side);
   var refusal = json.readTree(Objects.toString(saved.get("result_json"),"{}"));
   if (!"REJECTED".equals(saved.get("status")) || !ModelConfigService.CAPTURE_PRINT_MODEL_ID.equals(saved.get("model_id"))
       || !eligibleForBanana(refusal.path("failureKind").asText(), refusal.path("providerStatus").asInt(0)))
    throw error(HttpStatus.CONFLICT, "原请求未收到 GPT Image 2.6 的明确内容拒绝");
   var banana = models.capturePrintBananaConnection(user.organizationId()).orElseThrow(() ->
     error(HttpStatus.CONFLICT, "当前企业未启用可用的 Nano Banana 2.1"));
-  String parentId = (String)saved.get("parent_id");
-  return submitCaptureBanana(id,user,banana,List.of(image(parentId,user)),sourceSide(row(parentId,user)));
+  return submitCaptureBanana(id,user,banana,List.of(image(parentId,user)),side);
  }
 
  private View submitCaptureBanana(String id, PlatformPrincipal user, ModelConfigService.RuntimeModelConnection model,
@@ -227,7 +228,7 @@ public class CommerceSampleService {
     throw unknownResult(id,user,model.modelId());
    }
   }
-  return collectView(id,user,true);
+  return collectView(id,user,true).withSourceSide(sourceSide);
  }
 
  private BusinessException unknownResult(String id, PlatformPrincipal user, String model) {
@@ -317,15 +318,16 @@ public class CommerceSampleService {
 
  View archiveCaptureResult(String id, PlatformPrincipal user) {
   var saved = captureResultRow(id, user);
+  String side = sourceSide(row((String)saved.get("parent_id"),user));
   if (AWAITING_CAPTURE_RESULT.contains(saved.get("status"))) {
    recoverCaptureResponse(id, user, (String)saved.get("model_id"));
    saved = captureResultRow(id, user);
    if (AWAITING_CAPTURE_RESULT.contains(saved.get("status")) || "REJECTED".equals(saved.get("status")))
-    return view(saved);
+    return view(saved).withSourceSide(side);
   }
   if (!Set.of("RESULT_RECEIVED", "READY").contains(saved.get("status")))
    throw error(HttpStatus.CONFLICT, "印花暂不可归档");
-  return collectView(id, user, true);
+  return collectView(id, user, true).withSourceSide(side);
  }
 
  private void recoverCaptureResponse(String id, PlatformPrincipal user, String model) {

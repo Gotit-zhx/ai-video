@@ -254,6 +254,7 @@ class CommerceSampleServiceTest {
 
  @Test void refreshingCaptureRecoversTheOriginalCompletedRequest() throws Exception {
   var fixture = pendingCapture();
+  fixture.db.parent.put("result_json","{\"sourceSide\":\"BACK\"}");
   var encoded = java.util.Base64.getEncoder().encodeToString(png(true, false));
   var result = new CommerceDesignImageGateway.Response(
     new CommerceDesignImageGateway.Artifact(encoded, "image/png", "gpt-image-2.6", "EDIT", null), null);
@@ -261,10 +262,13 @@ class CommerceSampleServiceTest {
     .thenReturn(new CommerceDesignImageGateway.Operation("RUNNING", true, 1L, null, null),
       new CommerceDesignImageGateway.Operation("COMPLETED", false, 2L, result, null));
 
-  assertEquals("UNKNOWN", fixture.service.archiveCaptureResult("capture-request", fixture.user).status());
+  var pending = fixture.service.archiveCaptureResult("capture-request", fixture.user);
+  assertEquals("UNKNOWN",pending.status());
+  assertEquals("BACK",pending.sourceSide());
   var recovered = fixture.service.archiveCaptureResult("capture-request", fixture.user);
   assertEquals("capture-request", recovered.id());
   assertEquals("READY", recovered.status());
+  assertEquals("BACK", recovered.sourceSide());
   assertNotNull(recovered.imageUrl());
   assertEquals(encoded, fixture.service.captureResultImage(recovered.id(), fixture.user).dataBase64());
   verify(fixture.gateway, times(2)).operation("capture-request");
@@ -289,6 +293,7 @@ class CommerceSampleServiceTest {
  @Test void explicitPrimaryRefusalSwitchesOnceAndPreservesTheOriginalBananaOutput() throws Exception {
   var fixture = new SubmittedSample("UPLOADED","PRINT_EXTRACT",archiveDirectory.resolve("banana-claim"));
   fixture.db.parent.put("prompt", "来源采集商品 capture-a / image-a");
+  fixture.db.parent.put("result_json","{\"sourceSide\":\"BACK\"}");
   when(fixture.models.requireCapturePrintConnection("org")).thenReturn(CAPTURE_MODEL);
   when(fixture.models.capturePrintBananaConnection("org")).thenReturn(java.util.Optional.of(BANANA_MODEL));
   when(fixture.gateway.generateCapturePrintArtwork(anyString(),anyString(),same(CAPTURE_MODEL),anyList()))
@@ -296,7 +301,7 @@ class CommerceSampleServiceTest {
   var raw = java.util.Base64.getEncoder().encodeToString(png(false,false));
   when(fixture.gateway.generateCapturePrintWithBanana(anyString(),anyString(),same(BANANA_MODEL),anyList()))
     .thenReturn(bananaResponse(raw));
-  var result = fixture.service.extractCapturePrint("capture-fallback-key","capture-a","image-a",() -> fail("already archived"),fixture.user);
+  var result = fixture.service.extractCapturePrint("capture-fallback-key","capture-a","image-a","BACK",() -> fail("already archived"),fixture.user);
   assertEquals("READY",result.status());
   assertEquals(BANANA_MODEL.modelId(),result.model());
   var saved = new tools.jackson.databind.ObjectMapper().readTree((String)fixture.db.row.get("result_json"));
@@ -306,7 +311,9 @@ class CommerceSampleServiceTest {
   var prepared = javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(converted));
   assertEquals(0,prepared.getRGB(0,0));
   assertEquals(0xffffffff,prepared.getRGB(63,63));
-  assertEquals("READY",fixture.service.retryCaptureWithBanana(result.id(),true,fixture.user).status());
+  var replay = fixture.service.retryCaptureWithBanana(result.id(),true,fixture.user);
+  assertEquals("READY",replay.status());
+  assertEquals("BACK",replay.sourceSide());
   verify(fixture.gateway).generateCapturePrintArtwork(anyString(),eq(result.id()),same(CAPTURE_MODEL),anyList());
   verify(fixture.gateway).generateCapturePrintWithBanana(anyString(),eq(result.id()+"_banana"),same(BANANA_MODEL),anyList());
   verifyNoMoreInteractions(fixture.gateway);
