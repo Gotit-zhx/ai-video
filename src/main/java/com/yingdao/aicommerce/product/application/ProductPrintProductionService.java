@@ -174,11 +174,17 @@ public class ProductPrintProductionService {
         var attributes = sourceSkus.stream()
                 .map(sku -> json.readValue(sku.getAttributesJson(), new TypeReference<Map<String, Object>>() {}))
                 .toList();
+        var sourceColors = attributes.stream().map(row -> sourceColor(ProductSkuNaming.dimension(row, true), colors)).toList();
+        var colorKeys = new HashSet<String>();
+        colors.forEach(color -> colorKeys.add(templateColorKey(color)));
+        sourceColors.forEach(color -> colorKeys.add(color.key()));
+        var suffixes = new ProductPrintSkuSuffixes(pattern.suffix(), Map.of()).withColors(colorKeys);
         boolean sharedColorImage = !templateOnly && attributes.stream()
                 .map(row -> ProductSkuNaming.dimension(row, true)).distinct().count() > 1;
         var raw = new LinkedHashMap<String, Object>(Map.of(TEMPLATE_KEY, templateId, MEASUREMENT_KEY, measurements,
                 SKU_SUFFIX_KEY, pattern.suffix(), "printSkuOrder", SKU_ORDER, SHARED_IMAGE_KEY, sharedColorImage,
                 "printCaptureId", sourceId, "printResultId", settings.resultId()));
+        raw.put(ProductPrintSkuSuffixes.FIELD, suffixes.byColor());
         if (templateOnly) {
             raw.put(ProductPrintListingProfile.PROFILES, profiles);
             raw.put(ProductPrintListingProfile.STYLE, new ProductCaptureTemplateService.VariantView(variant.id(), variant.name(),
@@ -205,26 +211,23 @@ public class ProductPrintProductionService {
         main.processed(url);
         imageMapper.insert(main);
         if (templateOnly) {
-            insertTemplateSkus(draft, sizesByColor, primary, skuStyle, pattern.suffix(), originalUrl);
+            insertTemplateSkus(draft, sizesByColor, primary, skuStyle, suffixes, originalUrl);
             return draftView(draft, url);
         }
         var used = new HashSet<String>();
         for (int i = 0; i < skuCount; i++) {
             var sourceSku = sourceSkus.get(i);
-            String colorName = ProductSkuNaming.dimension(attributes.get(i), true);
+            var color = sourceColors.get(i);
             String sizeName = ProductSkuNaming.dimension(attributes.get(i), false);
-            String colorCode = colors.stream().filter(color -> colorName.equalsIgnoreCase(color.name()))
-                    .map(ProductCaptureTemplateService.Color::colorCode)
-                    .filter(code -> code != null && code.matches("[A-Z0-9]{1,16}"))
-                    .findFirst().orElseGet(() -> ProductSkuNaming.color(colorName));
+            String suffix = suffixes.byColor().get(color.key());
             String sizeCode = sizes.stream().filter(size -> sizeName.equalsIgnoreCase(size.name()))
                     .map(ProductCaptureTemplateService.Size::sizeCode).findFirst().orElseGet(() -> ProductPrintImagePlan.sizeToken(sizeName));
-            String sku = String.join("-", skuStyle, colorCode, sizeCode, pattern.suffix());
+            String sku = String.join("-", skuStyle, color.code(), sizeCode, suffix);
             if (!used.add(sku)) {
                 // Other source dimensions can distinguish combinations with the same color and size.
                 String variantCode = CommerceImageArchive.sha(sourceSku.getSkuKey().getBytes(StandardCharsets.UTF_8))
                         .substring(0, 8).toUpperCase(Locale.ROOT);
-                sku = String.join("-", skuStyle, colorCode, sizeCode.substring(0, Math.min(sizeCode.length(), 8)) + variantCode, pattern.suffix());
+                sku = String.join("-", skuStyle, color.code(), sizeCode.substring(0, Math.min(sizeCode.length(), 8)) + variantCode, suffix);
                 if (!used.add(sku)) throw bad("原商品规格编码重复，请重新采集。");
             }
             skuMapper.insert(new ProductCaptureSku(org, draft.getId(), sku, sourceSku.getExternalSkuId(), sku,
@@ -246,11 +249,12 @@ public class ProductPrintProductionService {
     private void insertTemplateSkus(ProductCapture draft,
                                     Map<ProductCaptureTemplateService.Color, List<ProductCaptureTemplateService.Size>> sizesByColor,
                                     ProductPrintListingProfile profile,
-                                    String style, String suffix, String imageUrl) {
+                                    String style, ProductPrintSkuSuffixes suffixes, String imageUrl) {
         var used = new HashSet<String>();
         int index = 0;
         for (var entry : sizesByColor.entrySet()) {
             var color = entry.getKey();
+            String suffix = suffixes.forColor(color.colorCode(), color.name());
             var sizes = entry.getValue();
             var choices = sizes.isEmpty() ? java.util.Collections.<ProductCaptureTemplateService.Size>singletonList(null) : sizes;
             for (var size : choices) {
@@ -270,6 +274,35 @@ public class ProductPrintProductionService {
                         json.writeValueAsString(attributes), "{}", index++));
             }
         }
+    }
+
+    static String templateColorCode(ProductCaptureTemplateService.Color color) {
+        String code = color.colorCode();
+        return code == null || code.isBlank() ? ProductSkuNaming.color(color.name()) : code;
+    }
+
+    static String templateColorKey(ProductCaptureTemplateService.Color color) {
+        String code = templateColorCode(color);
+        return (color.colorCode() == null || color.colorCode().isBlank()) && !ProductSkuNaming.knownColor(color.name())
+                ? ProductPrintSkuSuffixes.labelKey(code, color.name()) : code;
+    }
+
+    private record SourceColor(String code, String key) {}
+
+    private static SourceColor sourceColor(String label, List<ProductCaptureTemplateService.Color> colors) {
+        for (var color : colors) {
+            if (label.equalsIgnoreCase(color.name()) && color.colorCode() != null
+                    && color.colorCode().matches("[A-Z0-9]{1,16}"))
+                return new SourceColor(color.colorCode(), color.colorCode());
+        }
+        String code = ProductSkuNaming.color(label);
+        // Unknown source colors can share "UNK". A template can also use a known code
+        // for a different fabric. Keep the existing code segment and distinguish the tails.
+        boolean reserved = colors.stream().anyMatch(color -> code.equals(color.colorCode())
+                && !code.equals(ProductSkuNaming.color(color.name())));
+        String key = !reserved && (label.isBlank() || ProductSkuNaming.knownColor(label))
+                ? code : ProductPrintSkuSuffixes.labelKey(code, label);
+        return new SourceColor(code, key);
     }
 
     private static List<String> measurementLines(

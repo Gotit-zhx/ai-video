@@ -30,12 +30,15 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -52,6 +55,24 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class ProductCaptureServiceTest {
+    private static Map<String, String> assertColorSuffixes(List<String> codes, List<String> expectedPrefixes) {
+        assertEquals(expectedPrefixes.size(), codes.size());
+        var suffixes = new LinkedHashMap<String, String>();
+        for (int i = 0; i < codes.size(); i++) {
+            String code = codes.get(i);
+            assertTrue(code.matches("[A-Z][0-9]{2}-[A-Z0-9]+-[A-Z0-9]+-[0-9A-F]{8}"), code);
+            int lastDash = code.lastIndexOf('-');
+            assertEquals(expectedPrefixes.get(i), code.substring(0, lastDash));
+            String color = code.split("-")[1];
+            String suffix = code.substring(lastDash + 1);
+            String existing = suffixes.putIfAbsent(color, suffix);
+            if (existing != null) assertEquals(existing, suffix, "Sizes of " + color + " must keep the same suffix");
+        }
+        assertEquals(suffixes.size(), new HashSet<>(suffixes.values()).size(),
+                "Each color must have its own suffix: " + suffixes);
+        return suffixes;
+    }
+
     private ProductCaptureMapper captureMapper;
     private ProductCaptureSkuMapper skuMapper;
     private ProductCaptureImageMapper imageMapper;
@@ -174,15 +195,28 @@ class ProductCaptureServiceTest {
         if (sized) {
             assertEquals(Map.of("Color", "黑色", "Size", "Small"), json.readValue(skus.getFirst().getAttributesJson(), Map.class));
             assertEquals(Map.of("Color", "红色", "Size", "Medium"), json.readValue(skus.getLast().getAttributesJson(), Map.class));
-            assertEquals(List.of("A01-BK-S-8F3A6C2D", "A01-RED-M-8F3A6C2D"),
-                    skus.stream().map(ProductCaptureSku::getSellerSku).toList());
+            assertColorSuffixes(skus.stream().map(ProductCaptureSku::getSellerSku).toList(),
+                    List.of("A01-BK-S", "A01-RED-M"));
             assertEquals(999, skus.getLast().getStock());
             assertEquals(BigDecimal.valueOf(20), skus.getLast().getPrice());
             assertEquals(BigDecimal.valueOf(25), skus.getLast().getOriginalPrice());
             assertEquals("2", skus.getLast().getExternalSkuId());
             assertTrue(ProductPrintProductionService.sharedColorImage(saved.getValue(), json));
-            var overrides = new ProductPublicationSkuNaming(naming, json).apply(saved.getValue(), skus, Map.of("merchantStyleCode", "B02"));
-            assertEquals("B02-RED-M-8F3A6C2D", overrides.getLast().getSellerSku());
+            var publisher = new ProductPublicationSkuNaming(naming, json);
+            var styleOverride = Map.<String, Object>of("merchantStyleCode", "B02");
+            var overrides = publisher.apply(saved.getValue(), skus, styleOverride);
+            assertEquals(skus.stream().map(row -> row.getSellerSku().replaceFirst("^A01-", "B02-")).toList(),
+                    overrides.stream().map(ProductCaptureSku::getSellerSku).toList());
+            var wrongColorSuffix = skus.getLast().forPublication("A01-RED-M-" + skus.getFirst().getSellerSku().split("-")[3]);
+            assertThrows(BusinessException.class, () -> publisher.apply(saved.getValue(), List.of(wrongColorSuffix), styleOverride));
+            var detail = new ProductCaptureService.CaptureDetail(saved.getValue(), skus, List.of(gallery.getValue()),
+                    List.of(), Map.of(), Map.of());
+            var plan = ProductPrintImagePlan.create(detail, Map.of(), variant, "B02", json);
+            var planned = plan.slots().stream().flatMap(slot -> slot.variants().stream())
+                    .map(ProductPrintImagePlan.Variant::sku).toList();
+            var byColor = assertColorSuffixes(planned, List.of("B02-BK-S", "B02-BK-M", "B02-RED-S", "B02-RED-M"));
+            assertEquals(byColor.get("BK"), skus.getFirst().getSellerSku().split("-")[3]);
+            assertEquals(byColor.get("RED"), skus.getLast().getSellerSku().split("-")[3]);
             assertEquals(List.of("Small  Chest 88 cm / Length 62 cm", "Medium  Chest 94 cm / Length 65 cm"),
                     ProductPrintProductionService.sizeMeasurements(saved.getValue(), json));
         }
@@ -207,9 +241,15 @@ class ProductCaptureServiceTest {
         assertEquals("61E2F4A0", ProductPrintProductionService.skuSuffix(drafts.getValue(), json));
         var allSkus = ArgumentCaptor.forClass(ProductCaptureSku.class);
         verify(skuMapper, times(sized ? 4 : 2)).insert(allSkus.capture());
-        assertEquals(skus.stream().map(row -> row.getSellerSku().replace("-8F3A6C2D", "-61E2F4A0")).toList(),
-                allSkus.getAllValues().stream().filter(row -> recoloredDraft.id().equals(row.getCaptureId()))
-                        .map(ProductCaptureSku::getSellerSku).toList());
+        var recoloredCodes = allSkus.getAllValues().stream().filter(row -> recoloredDraft.id().equals(row.getCaptureId()))
+                .map(ProductCaptureSku::getSellerSku).toList();
+        var prefixes = skus.stream().map(ProductCaptureSku::getSellerSku)
+                .map(code -> code.substring(0, code.lastIndexOf('-'))).toList();
+        assertColorSuffixes(recoloredCodes, prefixes);
+        for (int i = 0; i < skus.size(); i++) {
+            assertNotEquals(skus.get(i).getSellerSku(), recoloredCodes.get(i),
+                    "A different composition needs a different suffix for the same color and size");
+        }
     }
 
     @Test
@@ -300,15 +340,9 @@ class ProductCaptureServiceTest {
         assertFalse(saved.getValue().getNormalizedData().contains("Original"));
         var generated = skus.getAllValues().stream().map(ProductCaptureSku::getSellerSku).toList();
         assertEquals(count, generated.stream().distinct().count());
-        if (oneEach) {
-            assertEquals(List.of("A01-WH-S-8F3A6C2D", "A01-BK-S-8F3A6C2D", "A01-GY-S-8F3A6C2D",
-                    "A01-RD-S-8F3A6C2D", "A01-BR-S-8F3A6C2D"), generated);
-        } else {
-            assertTrue(generated.containsAll(List.of("A01-WH-S-8F3A6C2D", "A01-WH-M-8F3A6C2D", "A01-WH-L-8F3A6C2D",
-                    "A01-BK-M-8F3A6C2D", "A01-BK-L-8F3A6C2D")));
-            assertEquals(!"different".equals(scenario), generated.contains("A01-BK-S-8F3A6C2D"));
-        }
-        if (allColors) assertTrue(generated.contains("A01-BR-3XL-8F3A6C2D"));
+        var prefixes = colors.stream().flatMap(color -> color.effectiveSizes(sizes).stream()
+                .map(size -> "A01-" + color.colorCode() + "-" + size.sizeCode())).toList();
+        assertColorSuffixes(generated, prefixes);
         assertEquals(generated, draft.printSkus().stream().map(ProductPublishWorkflowService.PrintSkuView::sku).toList());
         var expectedOptions = colors.stream().flatMap(color -> color.effectiveSizes(sizes).stream()
                 .map(size -> color.name() + " · " + size.name())).toList();
@@ -317,6 +351,19 @@ class ProductCaptureServiceTest {
         var settings = new ProductPrintProductionService.Settings("artwork", "style", 3L, true);
         assertEquals(draft, production.prepare(source.getId(), settings, file, user));
         if (allColors) {
+            var reversed = new ProductCaptureTemplateService.VariantView(variant.id(), variant.name(), variant.imageId(),
+                    variant.image(), variant.filename(), colors.reversed(), "A01", sizes, List.of(profile));
+            when(templates.requirePrintBase("style", user)).thenReturn(
+                    new ProductCaptureTemplateService.View("style", 4, "Shirt", "", List.of(reversed), false));
+            when(captureMapper.selectOne(any())).thenReturn(source, (ProductCapture) null);
+            var reordered = production.prepare(source.getId(),
+                    new ProductPrintProductionService.Settings("artwork", "style", 4L, true), file, user);
+            assertNotEquals(draft.id(), reordered.id());
+            assertEquals(new HashSet<>(generated), new HashSet<>(reordered.printSkus().stream()
+                    .map(ProductPublishWorkflowService.PrintSkuView::sku).toList()));
+
+            when(templates.requirePrintBase("style", user)).thenReturn(
+                    new ProductCaptureTemplateService.View("style", 3, "Shirt", "", List.of(variant), false));
             when(captureMapper.selectOne(any())).thenReturn(source, null, saved.getValue());
             when(captureMapper.insert(any(ProductCapture.class)))
                     .thenThrow(new org.springframework.dao.DuplicateKeyException("concurrent preparation"));
@@ -338,6 +385,12 @@ class ProductCaptureServiceTest {
         var detail = new ProductCaptureService.CaptureDetail(saved.getValue(), skus.getAllValues(),
                 List.of(gallery.getValue()), List.of(), Map.of(), Map.of());
         var plan = ProductPrintImagePlan.create(detail, Map.of(), variant, "", json);
+        assertEquals(generated, plan.slots().stream().flatMap(slot -> slot.variants().stream())
+                .map(ProductPrintImagePlan.Variant::sku).toList());
+        var overridePlan = ProductPrintImagePlan.create(detail, Map.of(), variant, "B02", json);
+        assertEquals(generated.stream().map(code -> code.replaceFirst("^A01-", "B02-")).toList(),
+                overridePlan.slots().stream().flatMap(slot -> slot.variants().stream())
+                        .map(ProductPrintImagePlan.Variant::sku).toList());
         assertEquals(allColors ? List.of(0, 6, 6, 6, 6, 6)
                 : oneEach ? List.of(0, 1, 1, 1, 1, 1)
                 : "different".equals(scenario) ? List.of(0, 3, 2) : List.of(0, 3, 3),

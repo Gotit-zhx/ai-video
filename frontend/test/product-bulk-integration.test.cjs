@@ -458,8 +458,8 @@ test('a failed legacy SKU read blocks form submission and the retry restores the
 });
 
 test('print listing submits one task per store and shows every SKU', async () => {
-  const printSkus = [['BK', 'Black'], ['RD', 'Red']].flatMap(([colorCode, color]) => ['S', 'M', 'L'].map(size => ({
-    sku: `A01-${colorCode}-${size}-8F3A6C2D`, color, size
+  const printSkus = [['BK', 'Black', '8F3A6C2D'], ['RD', 'Red', '61E2F4A0']].flatMap(([colorCode, color, suffix]) => ['S', 'M', 'L'].map(size => ({
+    sku: `A01-${colorCode}-${size}-${suffix}`, color, size
   })));
   const capture = {...fixture()[0], status:'READY', printProduction:true, printTemplateOnly:true,
     stock:18, skuCount:printSkus.length, printSkus};

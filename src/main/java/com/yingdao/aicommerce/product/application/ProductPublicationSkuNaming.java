@@ -44,16 +44,10 @@ public class ProductPublicationSkuNaming {
         String printSuffix = ProductPrintProductionService.skuSuffix(capture, json);
         if (!printSuffix.isEmpty()) {
             boolean styleFirst = ProductPrintProductionService.styleFirstSku(capture, json);
-            int colorIndex = styleFirst ? 1 : 0;
+            var suffixes = ProductPrintSkuSuffixes.read(capture, json, printSuffix);
             return skus.stream().map(sku -> {
-                String[] parts = Objects.toString(sku.getSellerSku(), "").split("-", -1);
-                if (parts.length != 4 || !parts[3].equals(printSuffix)
-                        || !parts[colorIndex].matches("[A-Z0-9]{1,16}") || !parts[2].matches("[A-Z0-9]{1,16}"))
-                    throw new BusinessException(HttpStatus.BAD_REQUEST, "套版 SKU 编码格式无效，请重新制作");
-                String color = parts[colorIndex], size = parts[2];
-                return sku.forPublication(styleFirst
-                        ? String.join("-", code, color, size, printSuffix)
-                        : String.join("-", color, code, size, printSuffix));
+                String label = suffixes.byColor() == null ? "" : ProductSkuNaming.dimension(read(sku.getAttributesJson()), true);
+                return sku.forPublication(suffixes.replaceStyle(sku.getSellerSku(), code, styleFirst, label));
             }).toList();
         }
         var source = skus.stream().map(sku -> {

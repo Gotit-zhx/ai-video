@@ -43,6 +43,17 @@ class ProductSkuNamingMySqlTest {
         assertEquals("A02",style(collision.assign("org","two",input(),List.of())));
         assertEquals("A01",style(naming.assign("org","one",input(),List.of())));
     }
+
+    @Test void printAllocationSurvivesRestartAndKeepsDifferentArtworkSeparate() {
+        var naming = new ProductSkuNamingService(db, transactions);
+        String pngHash = "ab".repeat(32);
+        var original = naming.printCompositionCode("org", "art-a", pngHash);
+        var restarted = new ProductSkuNamingService(db, transactions);
+        assertEquals(original, restarted.printCompositionCode("org", "art-a", pngHash));
+        assertNotEquals(original.suffix(), restarted.printCompositionCode("org", "art-b", pngHash).suffix());
+        assertNotEquals(original.suffix(), restarted.printCompositionCode("org", "art-a", "cd".repeat(32)).suffix());
+        assertEquals(3, db.queryForObject("SELECT COUNT(*) FROM product_sku_pattern_codes", Integer.class));
+    }
     @Test void concurrentCollectionAllocatesExactlyOneSharedStyle() throws Exception {
         var start=new CountDownLatch(1);var ready=new CountDownLatch(8);
         var futures=new ArrayList<Future<String>>();

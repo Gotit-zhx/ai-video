@@ -22,11 +22,12 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 
 record PrintSkuMatrix(List<ProductCaptureSku> skus, List<ProductCaptureImage> gallery, int sizesPerColor) {
-    private record Color(String name, String code) {}
+    private record Color(String name, String code, String suffix) {}
 
     static PrintSkuMatrix create(ProductCapture capture, boolean fullMatrix) {
-        var colors = new ArrayList<>(List.of(new Color("Red", "RD"), new Color("Black", "BK")));
-        if (fullMatrix) colors.addAll(List.of(new Color("White", "WH"), new Color("Gray", "GY"), new Color("Brown", "BR")));
+        var colors = new ArrayList<>(List.of(new Color("Red", "RD", "8F3A6C2D"), new Color("Black", "BK", "61E2F4A0")));
+        if (fullMatrix) colors.addAll(List.of(new Color("White", "WH", "D793B20C"),
+                new Color("Gray", "GY", "F7719C01"), new Color("Brown", "BR", "520AEE99")));
         var sizes = fullMatrix ? List.of("S", "M", "L", "XL", "2XL", "3XL") : List.of("S", "M", "L");
         ObjectMapper json = new ObjectMapper();
         var skus = new ArrayList<ProductCaptureSku>();
@@ -35,7 +36,7 @@ record PrintSkuMatrix(List<ProductCaptureSku> skus, List<ProductCaptureImage> ga
         for (Color color : colors) {
             var variants = new ArrayList<Map<String, Object>>();
             for (String size : sizes) {
-                String code = "A01-" + color.code() + "-" + size + "-8F3A6C2D";
+                String code = String.join("-", "A01", color.code(), size, color.suffix());
                 var attributes = new LinkedHashMap<String, String>();
                 attributes.put("Color", color.name());
                 attributes.put("Size", size);

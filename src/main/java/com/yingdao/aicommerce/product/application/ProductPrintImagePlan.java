@@ -31,6 +31,11 @@ record ProductPrintImagePlan(String name, List<Slot> slots) {
     record Variant(String key, String sku, String color, String size, Map<String, Object> attributes,
                    String sourceKey) {
         String offerKey() { return sourceKey == null ? key : sourceKey; }
+
+        Variant withStyle(String style, boolean styleFirst, ProductPrintSkuSuffixes suffixes) {
+            if (style.isEmpty()) return this;
+            return new Variant(key, suffixes.replaceStyle(sku, style, styleFirst, color), color, size, attributes, sourceKey);
+        }
     }
 
     private record Offer(ProductCaptureSku sku, Map<String, Object> attributes, String color, String size) {}
@@ -74,12 +79,17 @@ record ProductPrintImagePlan(String name, List<Slot> slots) {
             }
             slots.sort(Comparator.comparing(Slot::original));
         }
-        if (!ProductPrintListingProfile.profiles(detail.capture(), json).isEmpty()) {
+        var capture = detail.capture();
+        var suffixes = ProductPrintSkuSuffixes.read(capture, json, ProductPrintProductionService.skuSuffix(capture, json));
+        String override = suffixes.byColor() == null ? "" : styleOverride;
+        boolean styleFirst = !override.isEmpty() && ProductPrintProductionService.styleFirstSku(capture, json);
+        if (!ProductPrintListingProfile.profiles(capture, json).isEmpty()) {
             var byColor = new LinkedHashMap<String, List<Variant>>();
             detail.skus().forEach(sku -> {
                 var values = attributes(sku, json);
-                var variant = new Variant(sku.getSkuKey(), sku.getSellerSku(), ProductSkuNaming.dimension(values, true),
-                        ProductSkuNaming.dimension(values, false), values, null);
+                String color = ProductSkuNaming.dimension(values, true);
+                var variant = new Variant(sku.getSkuKey(), sku.getSellerSku(), color, ProductSkuNaming.dimension(values, false), values, null)
+                        .withStyle(override, styleFirst, suffixes);
                 byColor.computeIfAbsent(variant.color(), ignored -> new ArrayList<>()).add(variant);
             });
             for (var color : style.colors()) {
@@ -97,7 +107,7 @@ record ProductPrintImagePlan(String name, List<Slot> slots) {
             for (var color : colors) {
                 if (CommerceSourceColorResolver.DEFAULT_KEY.equals(color.key())) continue;
                 var variants = detail.skus().stream().filter(sku -> color.skuKeys().contains(sku.getSkuKey()))
-                        .map(sku -> variant(sku, json)).toList();
+                        .map(sku -> variant(sku, json).withStyle(override, styleFirst, suffixes)).toList();
                 slots.add(colorSlot(color.label(), fabricName(color.label()), "", variants));
             }
         } else {
@@ -107,9 +117,11 @@ record ProductPrintImagePlan(String name, List<Slot> slots) {
                         sizeToken(ProductSkuNaming.dimension(values, false)));
             }).toList();
             if (offers.isEmpty()) throw bad("采集链接缺少可用于上架的规格");
+            var templateSuffixes = suffixes.withColors(style.colors().stream()
+                    .map(ProductPrintProductionService::templateColorKey).toList());
             var codes = new HashSet<String>();
             for (var color : style.colors()) {
-                var matches = variantsForColor(detail.capture(), offers, style, color, styleOverride, json);
+                var matches = variantsForColor(capture, offers, style, color, styleOverride, templateSuffixes, json);
                 if (matches.stream().anyMatch(variant -> !codes.add(variant.sku())))
                     throw bad("模板销售规格编码重复，请检查颜色名称和编码");
                 slots.add(colorSlot(color.name(), color.name(), Objects.toString(color.hex(), ""), matches));
@@ -120,7 +132,7 @@ record ProductPrintImagePlan(String name, List<Slot> slots) {
 
     private static List<Variant> variantsForColor(ProductCapture capture, List<Offer> offers,
             ProductCaptureTemplateService.VariantView style, ProductCaptureTemplateService.Color color,
-            String styleOverride, ObjectMapper json) {
+            String styleOverride, ProductPrintSkuSuffixes suffixes, ObjectMapper json) {
         String templateColorCode = ProductSkuNaming.color(color.name());
         String configuredCode = Objects.toString(color.colorCode(), "");
         String codeAlias = ProductSkuNaming.color(configuredCode);
@@ -161,14 +173,14 @@ record ProductPrintImagePlan(String name, List<Slot> slots) {
                 matched.put(target, reference);
             }
         }
-        String colorCode = configuredCode.isBlank() ? templateColorCode : configuredCode;
+        String colorCode = ProductPrintProductionService.templateColorCode(color);
         String styleCode = styleOverride.isBlank() ? ProductPublicationSkuNaming.style(style.styleCode()) : styleOverride;
         if (styleCode.isBlank()) {
             var parts = Objects.toString(matched.firstEntry().getValue().sku().getSellerSku(), "").split("-", -1);
             if (parts.length != 4) throw bad("套版商品缺少款式编码，请重新确认套版");
             styleCode = ProductPublicationSkuNaming.style(parts[ProductPrintProductionService.styleFirstSku(capture, json) ? 0 : 1]);
         }
-        String suffix = ProductPrintProductionService.skuSuffix(capture, json);
+        String suffix = suffixes.forColor(colorCode, color.name());
         var result = new ArrayList<Variant>();
         var assigned = new HashSet<String>();
         for (var entry : matched.entrySet()) {
@@ -179,7 +191,12 @@ record ProductPrintImagePlan(String name, List<Slot> slots) {
             if (!assigned.add(merchantSku)) {
                 String variantSuffix = CommerceImageArchive.sha((suffix + ":" + source.getSkuKey()).getBytes(StandardCharsets.UTF_8))
                         .substring(0, 8).toUpperCase(Locale.ROOT);
-                merchantSku = String.join("-", styleCode, colorCode, sizeCode, variantSuffix);
+                if (suffixes.byColor() == null) {
+                    merchantSku = String.join("-", styleCode, colorCode, sizeCode, variantSuffix);
+                } else {
+                    String distinctSize = sizeCode.substring(0, Math.min(sizeCode.length(), 8)) + variantSuffix;
+                    merchantSku = String.join("-", styleCode, colorCode, distinctSize, suffix);
+                }
                 if (!assigned.add(merchantSku)) throw bad("模板销售规格编码重复");
             }
             result.add(new Variant("template:" + merchantSku, merchantSku, color.name(), label, entry.getKey(),

@@ -11,6 +11,18 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 class ProductPublicationSkuNamingTest {
+    @Test void collidingColorHashesKeepDistinctStableSuffixesAcrossReorderingAndExtensions() {
+        // Both valid template color codes have the same first eight SHA-256 digits (68f0e470).
+        var colors = List.of("C65407", "C73913");
+        var allocation = new ProductPrintSkuSuffixes("8F3A6C2D", Map.of());
+        var result = allocation.withColors(colors);
+        assertEquals(2, new HashSet<>(result.byColor().values()).size());
+        assertEquals(result.byColor(), allocation.withColors(colors.reversed()).byColor());
+        var extended = result.withColors(List.of("WH", "C65407", "C73913"));
+        assertEquals(3, new HashSet<>(extended.byColor().values()).size());
+        colors.forEach(color -> assertEquals(result.byColor().get(color), extended.byColor().get(color)));
+    }
+
     @Test void explicitStylePreservesPatternSuffixAndSourceFactsAcrossShopsAndRetries() {
         var allocator = mock(ProductSkuNamingService.class);
         var codes = new HashMap<String,ProductSkuNaming.PatternCode>();

@@ -129,6 +129,10 @@ final class ProductSkuNaming {
         return "UNK";
     }
 
+    static boolean knownColor(String value) {
+        return COLORS.containsKey(normalize(value));
+    }
+
     static String size(String value) {
         String key = normalize(value);
         if (key.isBlank()) return "NOSIZE";
