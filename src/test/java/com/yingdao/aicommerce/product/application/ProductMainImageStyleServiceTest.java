@@ -265,7 +265,7 @@ class ProductMainImageStyleServiceTest {
             assertEquals(java.awt.Color.RED.getRGB(), combined.getRGB(3*combined.getWidth()/4, combined.getHeight()*3/5));
             return new CommerceImageArchive.Archived("both", "hash", "image/png", 100);
         });
-        when(db.update(contains("SET status='READY',storage_key="), eq("both"), eq(rows.getFirst().get("id")), eq("org")))
+        when(db.update(contains("SET status='READY',storage_key="), eq("both"), eq(rows.getFirst().get("id")), eq("org"), anyString()))
                 .thenAnswer(call -> { rows.getFirst().put("status", "READY"); return 1; });
         assertFalse(service.ensureReady(workflow, capture));
         assertEquals(1, service.progress(workflow).totalImages());
@@ -274,13 +274,18 @@ class ProductMainImageStyleServiceTest {
         verify(archive, times(1)).store(eq("org"), any(byte[].class));
         verifyNoInteractions(gateway);
 
+        rows.getFirst().put("status","FAILED");
+        rows.getFirst().put("error_message","正反面规格图未通过平铺检查：规格图缺少单件衣服的透明背景");
+        assertFalse(service.ensureReady(workflow,capture));
+        verify(db).update(contains("SET status='READY',storage_key="), eq("both"), eq(rows.getFirst().get("id")), eq("org"), eq("FAILED"));
+        verifyNoInteractions(gateway);
         rows.getFirst().put("status", "PREPARED");
         rows.get(1).put("source_key", "front");
         var rejection = assertThrows(com.yingdao.aicommerce.common.exception.BusinessException.class,
                 () -> service.ensureReady(workflow, capture));
         assertTrue(rejection.getMessage().contains("原样返回"));
         verify(db).update(contains("SET status='FAILED'"), contains("原样返回"), eq(rows.getFirst().get("id")));
-        verify(archive, times(1)).store(eq("org"), any(byte[].class));
+        verify(archive, times(2)).store(eq("org"), any(byte[].class));
         verifyNoInteractions(gateway);
     }
 

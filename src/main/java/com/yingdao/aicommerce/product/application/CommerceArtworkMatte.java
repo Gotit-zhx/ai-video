@@ -52,6 +52,15 @@ public final class CommerceArtworkMatte {
      * Generated white holes and intentional white lettering are otherwise indistinguishable.
      */
     public static Result prepare(byte[] original, List<BackgroundSeed> canvasGaps) {
+        return prepare(original, canvasGaps, true);
+    }
+
+    /** A thin diagonal seam can enclose white cloth. Crossing corners would erase its interior. */
+    static Result prepareWhiteGarment(byte[] original) {
+        return prepare(original, List.of(), false);
+    }
+
+    private static Result prepare(byte[] original, List<BackgroundSeed> canvasGaps, boolean connectDiagonals) {
         if (canvasGaps == null || canvasGaps.size() > 128 || canvasGaps.stream().anyMatch(p -> p == null))
             throw failure("INVALID_CANVAS_GAPS", "背景空隙标记无效，单张母版最多支持 128 个已确认的背景点。");
         var source = decodeBounded(original);
@@ -106,6 +115,7 @@ public final class CommerceArtworkMatte {
             if (x + 1 < width) tail = enqueue(index + 1, pixels, background, removed, queue, tail);
             if (y > 0) tail = enqueue(index - width, pixels, background, removed, queue, tail);
             if (y + 1 < height) tail = enqueue(index + width, pixels, background, removed, queue, tail);
+            if (!connectDiagonals) continue;
             // Diagonally open hair curls are connected canvas too. This does not
             // cross an actual ink pixel or key out enclosed white lettering.
             if (x > 0 && y > 0) tail = enqueue(index - width - 1, pixels, background, removed, queue, tail);

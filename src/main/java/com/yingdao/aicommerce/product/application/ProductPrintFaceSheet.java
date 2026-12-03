@@ -29,12 +29,21 @@ final class ProductPrintFaceSheet {
 
     private static BufferedImage croppedGarment(byte[] bytes) {
         var image = CommerceMockupComposer.decode(bytes);
-        if (!image.getColorModel().hasAlpha() || image.getWidth() > 4096 || image.getHeight() > 4096)
-            throw new IllegalArgumentException("规格图缺少单件衣服的透明背景");
+        if (image.getWidth() > 4096 || image.getHeight() > 4096 || (long)image.getWidth()*image.getHeight()>12_000_000)
+            throw new IllegalArgumentException("规格图尺寸过大");
         int width = image.getWidth(), height = image.getHeight();
         int[] pixels = image.getRGB(0, 0, width, height, null, 0, width);
-        if (!CommerceArtworkMatte.trustworthyAlphaCanvas(pixels, width, height))
-            throw new IllegalArgumentException("规格图含不透明背景或衣物边缘不完整");
+        boolean bakedBackground = !image.getColorModel().hasAlpha() || !CommerceArtworkMatte.trustworthyAlphaCanvas(pixels,width,height);
+        if (bakedBackground) {
+            if (image.getColorModel().hasAlpha()) {
+                for (int pixel : pixels) if ((pixel >>> 24) != 255)
+                    throw new IllegalArgumentException("规格图透明边缘不完整");
+            }
+            image=ProductFlatlayBackground.isolate(bytes,image,pixels);
+            image.getRGB(0,0,width,height,pixels,0,width);
+            if (!CommerceArtworkMatte.trustworthyAlphaCanvas(pixels,width,height))
+                throw new IllegalArgumentException("规格图无法分离出完整的衣物");
+        }
         int left = width, top = height, right = -1, bottom = -1;
         for (int i = 0; i < pixels.length; i++) {
             if ((pixels[i] >>> 24) <= 16) continue;
@@ -49,6 +58,8 @@ final class ProductPrintFaceSheet {
         // clear space in the corners of its bounding box (at its shoulders, sleeves or hem).
         if (opaqueCorners(crop)) throw new IllegalArgumentException("规格图仍含矩形底板");
         if (hasFullFigure(crop)) throw new IllegalArgumentException("规格图含头部和双腿，请使用单件平铺衣物");
+        if (bakedBackground && hasHeadAndNeck(crop))
+            throw new IllegalArgumentException("规格图含人物头颈轮廓，请使用单件平铺衣物");
         return crop;
     }
 
@@ -57,10 +68,32 @@ final class ProductPrintFaceSheet {
     private static boolean hasFullFigure(BufferedImage crop) {
         return hasNarrowHead(crop, 3) && hasNarrowHead(crop, 6)
                 && occupied(crop, 10, 20) && occupied(crop, 53, 20)
-                && hasSeparatedLegs(crop, 55) && hasSeparatedLegs(crop, 60);
+                && hasSeparatedLegs(crop, 57) && hasSeparatedLegs(crop, 60);
     }
 
     private static boolean hasNarrowHead(BufferedImage crop, int y) {
+        int span = centeredSpan(crop, y);
+        return span > 0 && span <= 25;
+    }
+
+    // A bust can lack legs. A protruding head that tapers to a much narrower neck before
+    // broad shoulders is distinct from a regular turtleneck that widens towards the body.
+    private static boolean hasHeadAndNeck(BufferedImage crop) {
+        int headWidth = 0;
+        int narrowRows = 0;
+        for (int y = 2; y <= 24; y++) {
+            int width = centeredSpan(crop, y);
+            if (narrowRows >= 2 && width > Math.max(34, headWidth * 2)) return true;
+            if (width > 0 && width <= 25) {
+                if (headWidth >= 8 && width <= headWidth * .65) narrowRows++;
+                else if (width >= headWidth) { headWidth = width; narrowRows = 0; }
+            }
+        }
+        return false;
+    }
+
+    private static int centeredSpan(BufferedImage crop, int y) {
+        if (!occupied(crop, 32, y)) return 0;
         int left = 64, right = -1;
         for (int x = 0; x < 64; x++) {
             if (occupied(crop, x, y)) {
@@ -68,7 +101,7 @@ final class ProductPrintFaceSheet {
                 right = x;
             }
         }
-        return left <= 32 && right >= 32 && right - left < 25 && occupied(crop, 32, y);
+        return right-left+1;
     }
 
     private static boolean hasSeparatedLegs(BufferedImage crop, int y) {

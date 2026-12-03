@@ -152,9 +152,11 @@ public class ProductMainImageStyleService {
                 boolean joined = false;
                 for (var pair : work.pairs()) {
                     var output = jobs.get(pair.output());
-                    if ("FAILED".equals(output.get("status"))) throw conflict((String)output.get("error_message"));
-                    if (!"READY".equals(output.get("status")) && "READY".equals(jobs.get(pair.front()).get("status"))
-                            && "READY".equals(jobs.get(pair.back()).get("status"))) {
+                    boolean facesReady = "READY".equals(jobs.get(pair.front()).get("status"))
+                            && "READY".equals(jobs.get(pair.back()).get("status"));
+                    if ("FAILED".equals(output.get("status")) && !(facesReady && oldBackdropRejection(output)))
+                        throw conflict((String)output.get("error_message"));
+                    if (!"READY".equals(output.get("status")) && facesReady) {
                         finishColorPair(workflow.getOrganizationId(), output, jobs.get(pair.front()), jobs.get(pair.back()));
                         joined = true;
                     }
@@ -180,6 +182,15 @@ public class ProductMainImageStyleService {
         return processJob(workflow, pending.get());
     }
 
+    // Both paid faces already exist. Only the previous compositor's unsupported-background
+    // outcomes are safe to revisit when the same frozen plan is explicitly retried.
+    private static boolean oldBackdropRejection(Map<String,Object> output) {
+        return ProductPrintImagePlan.PAIRED_COLOR.equals(output.get("size")) && Set.of(
+                "正反面规格图未通过平铺检查：规格图缺少单件衣服的透明背景",
+                "正反面规格图未通过平铺检查：规格图含不透明背景或衣物边缘不完整"
+        ).contains(Objects.toString(output.get("error_message"), ""));
+    }
+
     private void finishColorPair(String org, Map<String, Object> output, Map<String, Object> front, Map<String, Object> back) {
         byte[] left = Base64.getDecoder().decode(archive.read(org, (String) front.get("storage_key")).dataBase64());
         byte[] right = Base64.getDecoder().decode(archive.read(org, (String) back.get("storage_key")).dataBase64());
@@ -200,9 +211,9 @@ public class ProductMainImageStyleService {
         }
         var combined = archive.store(org, sheet);
         db.update("""
-                UPDATE product_main_image_jobs SET status='READY',storage_key=?,updated_at=NOW(6)
-                WHERE id=? AND organization_id=? AND status='PREPARED'
-                """, combined.storageKey(), output.get("id"), org);
+                UPDATE product_main_image_jobs SET status='READY',storage_key=?,error_message=NULL,updated_at=NOW(6)
+                WHERE id=? AND organization_id=? AND status=?
+                """, combined.storageKey(), output.get("id"), org, output.get("status"));
     }
 
     private boolean processPrintJobs(ProductPublishWorkflow workflow, List<Map<String, Object>> jobs) {
