@@ -129,6 +129,9 @@ mybatis-plus:
   type-aliases-package: com.yingdao.aicommerce.**.domain
 
 server:
+  tomcat:
+    # One settings part and up to two garment faces for each of the 30 styles.
+    max-part-count: 61
   port: ${APP_PORT:8080}
   forward-headers-strategy: framework
   shutdown: graceful

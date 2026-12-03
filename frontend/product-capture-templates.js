@@ -48,7 +48,7 @@
       fixedAttributes:template.fixedAttributes || {}, masterSizes:template.masterSizes || [],
       removedVariantIds:(template.savedStyleIds || []).filter(id => !template.variants.some(style => style.id === id)),
       variants: template.variants.map(v => ({
-        id: v.id, name: v.name, imageId: v.imageId, styleCode: v.styleCode,
+        id: v.id, name: v.name, imageId: v.imageId, backImageId: v.backImageId, styleCode: v.styleCode,
         colors: v.colors.map(c => ({id: c.id, name: c.name, hex: c.hex, colorCode: c.colorCode, sizes: c.sizes})),
         sizes: v.sizes || [], styleMasterSizes: v.styleMasterSizes,
         listingProfiles: (v.listingProfiles || []).map(({categoryId, ...profile}) => ({...profile,
@@ -200,7 +200,14 @@
   };
   function drawVariant(){const v=active();drawStyleNavigation();picking=null;$('dropzone').classList.remove('picking');$('image-hint').textContent='';$('image-hint').hidden=true;$('variant-name').value=v.name;$('style-code').value=v.styleCode||'';
     $('product-image').hidden=!v.image;if(v.image)$('product-image').src=v.image;else $('product-image').removeAttribute('src');
-    $('image-empty').hidden=!!v.image;$('replace-image').hidden=!v.image;$('sample-tag').hidden=!v.sample;$('image-filename').textContent=v.filename||'尚未上传图片';drawColors();
+    $('image-empty').hidden=!!v.image;$('replace-image').hidden=!v.image;$('sample-tag').hidden=!v.sample;$('image-filename').textContent=v.filename||'尚未上传图片';
+    $('back-image').hidden = !v.backImage;
+    if (v.backImage) $('back-image').src = v.backImage;
+    else $('back-image').removeAttribute('src');
+    $('back-empty').hidden = Boolean(v.backImage);
+    $('replace-back').hidden = $('remove-back').hidden = !v.backImage;
+    $('back-filename').textContent = v.backFilename || '';
+    drawColors();
   }
   function normalize(value){const hex=value.trim().replace(/^#/,'');if(/^[a-f\d]{3}$/i.test(hex))return '#'+hex.split('').map(c=>c+c).join('').toUpperCase();return /^[a-f\d]{6}$/i.test(hex)?'#'+hex.toUpperCase():null;}
   function drawPalette(){const v=active();$('color-count').textContent=`(${v.colors.length})`;$('palette').replaceChildren();v.colors.filter(c=>normalize(c.hex)).forEach(c=>{const swatch=el('span','palette-chip');swatch.style.backgroundColor=c.hex;swatch.title=`${c.name} ${c.hex}`;$('palette').append(swatch);});drawList();lockControls();}
@@ -760,23 +767,37 @@
 
   $('add-color').onclick=()=>{if(!canEdit||busy)return;if(active().colors.length>=30){toast('每个款式最多 30 个颜色');return;}active().colors.push(color('',''));changed();drawColors();[...$('colors').querySelectorAll('input[placeholder="颜色名称"]')].at(-1)?.focus();};
   $('choose-image').onclick=$('replace-image').onclick=()=>$('image-input').click();
-  async function upload(files){
+  $('choose-back').onclick = $('replace-back').onclick = () => $('back-input').click();
+  $('remove-back').onclick = () => {
+    if (!canEdit || busy) return;
+    Object.assign(active(), {backImage: '', backImageId: '', backFilename: ''});
+    changed(); drawVariant();
+  };
+  async function upload(files, back){
     if(!canEdit||busy)return;
-    if(files.length!==1){toast('每个款式只能上传一张图片');return;}
+    if(files.length!==1){toast('每面请选择一张图片');return;}
     const file=files[0];
     if(!['image/png','image/jpeg','image/webp'].includes(file.type)||file.size>8*1024*1024){toast('仅支持 8 MiB 以内的 PNG、JPG、WebP');return;}
     const ticket=generation, original=active();
     setBusy(true);$('save-state').textContent='上传中…';
     try{
       const image=await transport.upload(file);
-      original.image=image.imageUrl;original.imageId=image.id;original.filename=image.filename;original.sample=false;
+      if (back) Object.assign(original, {backImage: image.imageUrl, backImageId: image.id, backFilename: image.filename});
+      else Object.assign(original, {image: image.imageUrl, imageId: image.id, filename: image.filename, sample: false});
       changed();toast('已上传');
     }catch(error){if(ticket===generation&&error.name!=='AbortError')toast(error.message);}
     finally{if(ticket!==generation)return;drawEditor();drawList();if(!edits.get(selected)?.timer&&!edits.get(selected)?.pending)saveStatus(current(),settledStatus(current()));setBusy(false);}
   }
-  $('image-input').onchange=async(e)=>{await upload(e.target.files);e.target.value='';};
-  ['dragenter','dragover'].forEach(type=>$('dropzone').addEventListener(type,e=>{e.preventDefault();$('dropzone').classList.add('dragging');}));
-  $('dropzone').ondragleave=()=>$('dropzone').classList.remove('dragging');$('dropzone').ondrop=e=>{e.preventDefault();$('dropzone').classList.remove('dragging');upload(e.dataTransfer.files);};
+  for (const [input, zone, back] of [[$('image-input'), $('dropzone'), false], [$('back-input'), $('back-dropzone'), true]]) {
+    input.onchange = async () => { await upload(input.files, back); input.value = ''; };
+    for (const type of ['dragenter', 'dragover']) zone.addEventListener(type, event => {
+      event.preventDefault(); zone.classList.add('dragging');
+    });
+    zone.ondragleave = () => zone.classList.remove('dragging');
+    zone.ondrop = event => {
+      event.preventDefault(); zone.classList.remove('dragging'); void upload(event.dataTransfer.files, back);
+    };
+  }
   $('product-image').onclick=(e)=>{if(!picking)return;const img=e.currentTarget,rect=img.getBoundingClientRect(),scale=Math.min(rect.width/img.naturalWidth,rect.height/img.naturalHeight),w=img.naturalWidth*scale,h=img.naturalHeight*scale,x=(e.clientX-rect.left-(rect.width-w)/2)/scale,y=(e.clientY-rect.top-(rect.height-h)/2)/scale;
     if(x<0||y<0||x>=img.naturalWidth||y>=img.naturalHeight)return;
     try{const canvas=document.createElement('canvas');canvas.width=img.naturalWidth;canvas.height=img.naturalHeight;const ctx=canvas.getContext('2d');ctx.drawImage(img,0,0);const pixel=ctx.getImageData(Math.floor(x),Math.floor(y),1,1).data;const c=active().colors.find(c=>c.id===picking);if(c)c.hex='#'+Array.from(pixel).slice(0,3).map(n=>n.toString(16).padStart(2,'0')).join('').toUpperCase();changed();drawVariant();}catch{toast('无法读取此图片的颜色，请使用 HEX 输入。');}

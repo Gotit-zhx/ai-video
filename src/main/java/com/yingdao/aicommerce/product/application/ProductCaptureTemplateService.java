@@ -42,7 +42,13 @@ public class ProductCaptureTemplateService {
                           @JsonInclude(JsonInclude.Include.NON_EMPTY) List<ProductPrintListingProfile> listingProfiles,
                           @JsonInclude(JsonInclude.Include.NON_EMPTY) Map<String, String> fixedAttributes,
                           @JsonInclude(JsonInclude.Include.NON_NULL) List<Size> masterSizes,
-                          @JsonInclude(JsonInclude.Include.NON_NULL) List<Size> styleMasterSizes) {
+                          @JsonInclude(JsonInclude.Include.NON_NULL) List<Size> styleMasterSizes,
+                          @JsonInclude(JsonInclude.Include.NON_NULL) String backImageId) {
+        public Variant(String id, String name, String imageId, List<Color> colors, String styleCode,
+                       List<Size> sizes, List<ProductPrintListingProfile> listingProfiles,
+                       Map<String, String> fixedAttributes, List<Size> masterSizes, List<Size> styleMasterSizes) {
+            this(id, name, imageId, colors, styleCode, sizes, listingProfiles, fixedAttributes, masterSizes, styleMasterSizes, null);
+        }
         public Variant(String id, String name, String imageId, List<Color> colors, String styleCode,
                        List<Size> sizes, List<ProductPrintListingProfile> listingProfiles,
                        Map<String, String> fixedAttributes, List<Size> masterSizes) {
@@ -85,7 +91,14 @@ public class ProductCaptureTemplateService {
     public record VariantView(String id, String name, String imageId, String image, String filename,
                               List<Color> colors, String styleCode, List<Size> sizes,
                               List<ProductPrintListingProfile> listingProfiles,
-                              @JsonInclude(JsonInclude.Include.NON_NULL) List<Size> styleMasterSizes) {
+                              @JsonInclude(JsonInclude.Include.NON_NULL) List<Size> styleMasterSizes,
+                              @JsonInclude(JsonInclude.Include.NON_NULL) String backImageId,
+                              @JsonInclude(JsonInclude.Include.NON_NULL) String backImage,
+                              @JsonInclude(JsonInclude.Include.NON_NULL) String backFilename) {
+        public VariantView(String id, String name, String imageId, String image, String filename, List<Color> colors,
+                           String styleCode, List<Size> sizes, List<ProductPrintListingProfile> listingProfiles, List<Size> styleMasterSizes) {
+            this(id, name, imageId, image, filename, colors, styleCode, sizes, listingProfiles, styleMasterSizes, null, null, null);
+        }
         public VariantView(String id, String name, String imageId, String image, String filename,
                            List<Color> colors, String styleCode, List<Size> sizes, List<ProductPrintListingProfile> listingProfiles) {
             this(id, name, imageId, image, filename, colors, styleCode, sizes, listingProfiles, null);
@@ -177,6 +190,7 @@ public class ProductCaptureTemplateService {
         // Only ledger-owned image ids are accepted. Never accept URLs, storage keys or organization ids from a client.
         for (Variant variant : value.variants()) {
             if (variant.imageId() != null) imageRow(variant.imageId(), user.organizationId());
+            if (variant.backImageId() != null) imageRow(variant.backImageId(), user.organizationId());
         }
         String draft = value.draft() ? json.writeValueAsString(new Draft(value.name(), value.description(), value.variants())) : null;
         String content = draft == null ? json.writeValueAsString(value.variants()) : "[]";
@@ -247,7 +261,7 @@ public class ProductCaptureTemplateService {
     }
 
     private static boolean hasUnspecifiedFields(Variant v) {
-        return v != null && (v.styleMasterSizes() == null || v.sizes() == null || v.listingProfiles() == null ||
+        return v != null && (v.backImageId() == null || v.styleMasterSizes() == null || v.sizes() == null || v.listingProfiles() == null ||
                 (v.colors() != null && v.colors().stream().anyMatch(c -> c != null && c.sizes() == null)) ||
                 v.listingProfiles().stream().anyMatch(p -> p != null && p.material() == null));
     }
@@ -276,7 +290,8 @@ public class ProductCaptureTemplateService {
                 colors, variant.styleCode(),
                 variant.sizes() == null ? stored.sizes() : variant.sizes(),
                 profiles == null ? stored.listingProfiles() : profiles, null, null,
-                variant.styleMasterSizes() == null ? stored.styleMasterSizes() : variant.styleMasterSizes());
+                variant.styleMasterSizes() == null ? stored.styleMasterSizes() : variant.styleMasterSizes(),
+                variant.backImageId() == null ? stored.backImageId() : variant.backImageId());
     }
 
     public Image upload(MultipartFile file, PlatformPrincipal user) {
@@ -327,6 +342,8 @@ public class ProductCaptureTemplateService {
             uuid(v.id());
             String imageId = Objects.toString(v.imageId(), "").trim();
             if (required || !imageId.isEmpty()) uuid(imageId);
+            String backImageId = Objects.toString(v.backImageId(), "").trim();
+            if (!backImageId.isEmpty()) uuid(backImageId);
             if (!variantIds.add(v.id())) throw bad("版式编号重复");
             String variantName = text(v.name(), 40, required, "款式名称");
             String styleCode = text(v.styleCode(), 3, false, "款式编码").toUpperCase(Locale.ROOT);
@@ -357,7 +374,8 @@ public class ProductCaptureTemplateService {
             variants.add(new Variant(v.id(), variantName, imageId.isEmpty() ? null : imageId, List.copyOf(colors), styleCode,
                     normalizeSizes(v.sizes(), required), variants.isEmpty() ? profiles : List.of(),
                     variants.isEmpty() ? fixed : null, variants.isEmpty() ? master : null,
-                    v.styleMasterSizes() == null ? null : normalizeSizes(v.styleMasterSizes(), required, true)));
+                    v.styleMasterSizes() == null ? null : normalizeSizes(v.styleMasterSizes(), required, true),
+                    backImageId.isEmpty() ? null : backImageId));
         }
         return new Save(input.version(), name, description, List.copyOf(variants), input.draft(), input.removedVariantIds(), fixed, master);
     }
@@ -408,10 +426,12 @@ public class ProductCaptureTemplateService {
         var masterSizes = ProductTemplateMasterSizes.resolve(variants);
         var result = variants.stream().map(v -> {
             Image image = v.imageId() == null ? null : imageView(imageRow(v.imageId(), org));
+            Image back = v.backImageId() == null ? null : imageView(imageRow(v.backImageId(), org));
             return new VariantView(v.id(), v.name(), v.imageId(), image == null ? null : image.imageUrl(),
                     image == null ? null : image.filename(), v.colors(), v.styleCode(), v.sizes() == null ? List.of() : v.sizes(),
                     v.listingProfiles() == null ? List.of() : v.listingProfiles(),
-                    v.styleMasterSizes() == null ? masterSizes : v.styleMasterSizes());
+                    v.styleMasterSizes() == null ? masterSizes : v.styleMasterSizes(), v.backImageId(),
+                    back == null ? null : back.imageUrl(), back == null ? null : back.filename());
         }).toList();
         return new View((String) row.get("id"), ((Number) row.get("version")).longValue(),
                 draft == null ? (String) row.get("name") : draft.name(),

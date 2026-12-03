@@ -191,6 +191,96 @@ class ProductMainImageStyleServiceTest {
         return rows;
     }
 
+    @Test void theTwoColorCallsReceiveOnlyTheirOwnFaceAndCompletedFaceIsReused() {
+        var pair = new ProductPrintImagePlan.Slot("颜色 · 红", List.of(), "面料改为红色",
+                ProductPrintImagePlan.PAIRED_COLOR, "back-print-png", "front-plain-png");
+        var plan = new ProductPrintImagePlan("仅背印", List.of(pair));
+        var work = plan.work();
+        var rows = new ArrayList<Map<String, Object>>();
+        for (int i = 0; i < work.slots().size(); i++) {
+            var slot = work.slots().get(i);
+            var row = new LinkedHashMap<>(job);
+            row.put("id", slot.jobId("org", "capture", i, json));
+            row.put("status", "PREPARED");
+            row.put("model_config_id", "image-26");
+            row.put("size", slot.size());
+            row.put("prompt", slot.prompt());
+            row.put("source_key", slot.sourceKey());
+            rows.add(row);
+        }
+        when(workflow.getCaptureId()).thenReturn("capture");
+        when(workflow.getRequestJson()).thenReturn(json.writeValueAsString(Map.of("printDirectListing", true, "executionMode", "LIVE",
+                ProductPrintImagePlan.SNAPSHOT, plan)));
+        when(db.queryForList(contains("AND id IN"), any(Object[].class))).thenReturn(rows);
+        var model = image26();
+        when(models.capturePrintConnectionById("org", model.id())).thenReturn(Optional.of(model));
+        when(db.update(contains("SET status='SUBMITTING'"), eq(model.id()), anyString(), eq(0))).thenReturn(1);
+        var front = new CommerceDesignImageGateway.Reference("image/png", "ZnJvbnQ=");
+        var back = new CommerceDesignImageGateway.Reference("image/png", "YmFjaw==");
+        when(archive.read("org", "front-plain-png")).thenReturn(front);
+        when(archive.read("org", "back-print-png")).thenReturn(back);
+        assertFalse(service.ensureReady(workflow, capture));
+        verify(gateway).generatePrintListingMockup(work.slots().get(1).prompt(), (String) rows.get(1).get("id"), model, front);
+        verify(gateway).generatePrintListingMockup(work.slots().get(2).prompt(), (String) rows.get(2).get("id"), model, back);
+        verifyNoMoreInteractions(gateway);
+        rows.get(1).put("status", "READY");
+        rows.get(2).put("status", "SUBMITTING");
+        rows.get(2).put("updated_at", java.sql.Timestamp.from(java.time.Instant.now()));
+        assertFalse(service.ensureReady(workflow, capture));
+        verify(gateway).operation((String) rows.get(2).get("id"));
+        verifyNoMoreInteractions(gateway);
+        assertEquals(1, service.progress(workflow).images().size());
+        assertEquals("GENERATING", service.progress(workflow).images().getFirst().stage());
+    }
+
+    @Test void finishedFacesAreJoinedLeftThenRightAndExposeOneColorResultAcrossRetries() throws Exception {
+        var pair = new ProductPrintImagePlan.Slot("颜色 · 蓝", List.of(), "目标布色蓝",
+                ProductPrintImagePlan.PAIRED_COLOR, "back", "front");
+        var plan = new ProductPrintImagePlan("双面", List.of(pair));
+        var work = plan.work();
+        var rows = new ArrayList<Map<String, Object>>();
+        for (int i = 0; i < work.slots().size(); i++) {
+            var slot = work.slots().get(i);
+            var row = new LinkedHashMap<>(job);
+            row.put("id", slot.jobId("org", "capture", i, json));
+            row.put("status", i == 0 ? "PREPARED" : "READY");
+            row.put("size", slot.size());
+            row.put("storage_key", slot.sourceKey());
+            rows.add(row);
+        }
+        when(workflow.getCaptureId()).thenReturn("capture");
+        when(workflow.getRequestJson()).thenReturn(json.writeValueAsString(Map.of("printDirectListing", true, "executionMode", "LIVE",
+                ProductPrintImagePlan.SNAPSHOT, plan)));
+        when(db.queryForList(contains("AND id IN"), any(Object[].class))).thenReturn(rows);
+        var colors = List.of(java.awt.Color.RED, java.awt.Color.BLUE);
+        for (int i = 0; i < colors.size(); i++) {
+            var image = new java.awt.image.BufferedImage(120, 100, java.awt.image.BufferedImage.TYPE_INT_RGB);
+            var graphics = image.createGraphics();
+            graphics.setColor(colors.get(i));
+            graphics.fillRect(0, 0, image.getWidth(), image.getHeight());
+            graphics.dispose();
+            var png = new java.io.ByteArrayOutputStream();
+            javax.imageio.ImageIO.write(image, "png", png);
+            when(archive.read("org", i == 0 ? "front" : "back")).thenReturn(new CommerceDesignImageGateway.Reference(
+                    "image/png", Base64.getEncoder().encodeToString(png.toByteArray())));
+        }
+        when(archive.store(eq("org"), any(byte[].class))).thenAnswer(call -> {
+            var combined = javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(call.getArgument(1, byte[].class)));
+            assertEquals(combined.getWidth(), combined.getHeight());
+            assertEquals(java.awt.Color.RED.getRGB(), combined.getRGB(combined.getWidth()/4, combined.getHeight()/2));
+            assertEquals(java.awt.Color.BLUE.getRGB(), combined.getRGB(3*combined.getWidth()/4, combined.getHeight()/2));
+            return new CommerceImageArchive.Archived("both", "hash", "image/png", 100);
+        });
+        when(db.update(contains("SET status='READY',storage_key="), eq("both"), eq(rows.getFirst().get("id")), eq("org")))
+                .thenAnswer(call -> { rows.getFirst().put("status", "READY"); return 1; });
+        assertFalse(service.ensureReady(workflow, capture));
+        assertEquals(1, service.progress(workflow).totalImages());
+        assertEquals(1, service.progress(workflow).imageUrls().size());
+        assertTrue(service.ensureReady(workflow, capture));
+        verify(archive, times(1)).store(eq("org"), any(byte[].class));
+        verifyNoInteractions(gateway);
+    }
+
     @Test void plainBackPosterSubmitsOnlyTheBlankGarmentAndBackTemplateToTheImageModel() {
         var back = new ProductPrintImagePlan.Slot("主图 3", List.of(), ProductMainImageStylePolicy.blankBackPrompt(Map.of()),
                 "PRINT_BACK_1024x1024", "plain-back-original", "frozen-clean-A10");

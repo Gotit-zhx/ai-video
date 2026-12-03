@@ -34,7 +34,7 @@ import { requestChatCompletion } from "./chat-completion-transport.js";
 import { createWatchModelTransport } from "./watch-model-transport.js";
 import { auditVideoFrame } from "./video-frame-layout-audit.js";
 import { runCommerceDrapeStyleAnalysis } from "./commerce-drape-style.js";
-import { runPosterAnalysis, createPosterAgentRequest, streamPosterAnalysis, POSTER_STYLE, POSTER_REVIEW } from "./product-main-image-style.js";
+import { runPosterAnalysis, createPosterAgentRequest, streamPosterAnalysis, POSTER_STYLE, POSTER_REVIEW, PRINT_SIDES } from "./product-main-image-style.js";
 import { runCommerceModelDetailAnalysis } from "./commerce-model-detail.js";
 import { runCommerceModelDetailStyleAnalysis } from "./commerce-model-detail-style.js";
 
@@ -3183,7 +3183,7 @@ async function runProductFunctionAnalysis(body) {
     throw new Error("没有可供分析的商品图片");
   }
   const analysisType = String(body?.context?.analysisType || "PRODUCT_FUNCTION_V1").trim();
-  if ([POSTER_STYLE, POSTER_REVIEW].includes(analysisType)) {
+  if ([POSTER_STYLE, POSTER_REVIEW, PRINT_SIDES].includes(analysisType)) {
     return runPosterAnalysis(body, requestPosterAgent, extractJsonObject);
   }
   if (analysisType === "COMMERCE_DRAPE_STYLE_V1" || analysisType === "COMMERCE_DRAPE_STYLE_V2"
@@ -3299,7 +3299,7 @@ async function handleProductFunctionAnalysis(request, response) {
     return;
   }
   const body = await readBody(request);
-  if ([POSTER_STYLE, POSTER_REVIEW].includes(body?.context?.analysisType)
+  if ([POSTER_STYLE, POSTER_REVIEW, PRINT_SIDES].includes(body?.context?.analysisType)
       && String(request.headers.accept || '').includes('application/x-ndjson')) {
     await streamPosterAnalysis(body, response, requestPosterAgent, extractJsonObject);
     return;

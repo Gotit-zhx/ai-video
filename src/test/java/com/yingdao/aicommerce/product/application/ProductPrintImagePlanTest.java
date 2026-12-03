@@ -95,6 +95,54 @@ class ProductPrintImagePlanTest {
         assertFalse(ProductMainImageStylePolicy.blankBackOnly(analysis));
     }
 
+    @Test void confirmedBackPrintBindsEachPosterViewAndPublishesOnlyOneImagePerColor() {
+        var detail = detail(List.of(sku("black-m", "BLACK", "M", "269", 8), sku("black-l", "BLACK", "L", "269", 8)));
+        for (String frontResult : java.util.Arrays.asList("front-artwork", null)) {
+            var side = new ProductPrintProductionService.PrintSideLayout("style", frontResult, "back-artwork", "front-png",
+                    "back-png", "front-blank", "back-blank", "pair-png");
+            when(capture.getRawData()).thenReturn(json.writeValueAsString(Map.of("printProductionTemplateId", "capture-template",
+                    "printSkuSuffix", "AB12CD34", "printSideLayouts", List.of(side))));
+            var front = ProductMainImageStylePolicyTest.analysis();
+            front.put("productDescription", "T恤正面");
+            var rear = ProductMainImageStylePolicyTest.analysis();
+            rear.put("blankBackRegions", List.of(0));
+            var templates = List.of(front, rear, ProductMainImageStylePolicyTest.colorAnalysis()).stream().map(analysis ->
+                    Map.of("analysis", analysis, "storageKey", "poster", "width", 1024, "height", 1024)).toList();
+            var plan = ProductPrintImagePlan.create(detail, Map.of("images", templates), style(), "", json);
+            assertEquals(List.of("front-png", "back-png", "pair-png"), plan.slots().subList(0, 3).stream()
+                    .map(ProductPrintImagePlan.Slot::sourceKey).toList());
+            assertFalse(plan.slots().get(1).blankBack());
+            assertTrue(plan.slots().get(1).prompt().contains("图片1是已确认的商品背面"));
+            assertEquals(frontResult == null, plan.slots().getFirst().prompt().contains("正面为素色"));
+            var work = plan.work();
+            assertEquals(2, work.pairs().size());
+            for (var pair : work.pairs()) {
+                var image = plan.slots().get(pair.output());
+                assertEquals(ProductPrintImagePlan.PAIRED_COLOR, image.size());
+                assertEquals("front-png", work.slots().get(pair.front()).sourceKey());
+                assertEquals("back-png", work.slots().get(pair.back()).sourceKey());
+                assertTrue(work.slots().get(pair.front()).prompt().contains("正面"));
+                assertTrue(work.slots().get(pair.back()).prompt().contains("背面"));
+            }
+            var skus = upload(plan, detail.skus());
+            assertEquals(4, skus.size());
+            assertEquals(skus.get(0).getImageUrl(), skus.get(1).getImageUrl());
+            assertEquals(skus.get(2).getImageUrl(), skus.get(3).getImageUrl());
+            assertNotEquals(skus.get(0).getImageUrl(), skus.get(2).getImageUrl());
+        }
+    }
+
+    @Test void additionalBackBlankWithoutABackPrintKeepsColorImagesSingleSided() {
+        var detail = detail(List.of(sku("black", "BLACK", "M", "269", 1)));
+        var side = new ProductPrintProductionService.PrintSideLayout("style", "art", null, "front-png", null,
+                "front-blank", "back-blank", null);
+        when(capture.getRawData()).thenReturn(json.writeValueAsString(Map.of("printProductionTemplateId", "template",
+                "printSkuSuffix", "AB12CD34", "printSideLayouts", List.of(side))));
+        var plan = ProductPrintImagePlan.create(detail, Map.of(), style(), "", json);
+        assertTrue(plan.work().pairs().isEmpty());
+        assertTrue(plan.slots().stream().allMatch(slot -> ProductPrintImagePlan.MOCKUP.equals(slot.size())));
+    }
+
     private List<ProductCaptureSku> upload(ProductPrintImagePlan plan, List<ProductCaptureSku> sourceSkus) {
         var db = mock(JdbcTemplate.class);
         var archive = mock(CommerceImageArchive.class);

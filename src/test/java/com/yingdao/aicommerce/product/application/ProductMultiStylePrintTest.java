@@ -116,6 +116,100 @@ class ProductMultiStylePrintTest {
         return ProductPrintImagePlan.create(detail, Map.of(), null, "", json);
     }
 
+    private ProductCaptureTemplateService.VariantView withBack(ProductCaptureTemplateService.VariantView style) {
+        return new ProductCaptureTemplateService.VariantView(style.id(), style.name(), style.imageId(), style.image(),
+                style.filename(), style.colors(), style.styleCode(), style.sizes(), style.listingProfiles(), null,
+                style.id() + "-back", "/" + style.id() + "/back", "back.png");
+    }
+
+    @Test void freezesBothPrintFacesPerStyleAndPinsExactlyTheCoverBytesForListing() throws Exception {
+        setTemplate(withBack(tee), withBack(vest));
+        var print = (ProductPrintCaptureService)ReflectionTestUtils.getField(production, "print");
+        when(print.results("source", user)).thenReturn(List.of(
+                new CommerceSampleService.CaptureResult("i1","art","READY","/front","",false),
+                new CommerceSampleService.CaptureResult("i2","back-art","READY","/back","",false)));
+        var teePrint = new ProductPrintProductionService.SideSelection("tee", "art", "back-art");
+        var vestPrint = new ProductPrintProductionService.SideSelection("vest", null, "back-art");
+        var settings = new ProductPrintProductionService.Settings("art", "template", 3L, true,
+                List.of("vest","tee"), List.of(teePrint, vestPrint));
+        var teeBack = png(0x779900);
+        var vestBack = png(0x1199CC);
+        var result = production.prepare("source", settings, List.of(vestImage, teeImage), List.of(teeBack, vestBack), user);
+        assertEquals(60, result.skuCount());
+        var sides = ProductPrintProductionService.PrintSideLayout.read(saved.get(), json);
+        assertEquals(List.of("tee","vest"), sides.stream().map(ProductPrintProductionService.PrintSideLayout::variantId).toList());
+        assertEquals("art", sides.getFirst().frontResultId());
+        assertNull(sides.getLast().frontResultId());
+        assertEquals("back-art", sides.getFirst().backResultId());
+        assertEquals("tee-back", sides.getFirst().backImageId());
+        assertEquals("tee-img", sides.getFirst().frontImageId());
+        assertTrue(sides.getFirst().frontStorageKey().endsWith(CommerceImageArchive.sha(teeImage.getBytes())));
+        assertTrue(sides.getFirst().backStorageKey().endsWith(CommerceImageArchive.sha(teeBack.getBytes())));
+        assertTrue(sides.getLast().backStorageKey().endsWith(CommerceImageArchive.sha(vestBack.getBytes())));
+        var pairs = ProductPrintProductionService.PrintComposition.read(saved.get(), json);
+        assertEquals(pairs.getFirst().storageKey(), sides.getFirst().pairedStorageKey());
+        assertEquals(pairs.getLast().storageKey(), sides.getLast().pairedStorageKey());
+        assertTrue(images.getFirst().getOriginalUrl().contains(sides.getFirst().pairedStorageKey()));
+        assertEquals("tee-back", json.readTree(saved.get().getRawData()).path(ProductPrintProductionService.BLANK_STYLE_IMAGE).asText());
+        var identity = saved.get().getRequestFingerprint();
+        rows.clear(); images.clear();
+        var reordered = new ProductPrintProductionService.Settings("art","template",3L,true,
+                List.of("tee","vest"), List.of(vestPrint, teePrint));
+        production.prepare("source", reordered, List.of(teeImage, vestImage), List.of(vestBack, teeBack), user);
+        assertEquals(identity, saved.get().getRequestFingerprint());
+        rows.clear(); images.clear();
+        production.prepare("source", reordered, List.of(teeImage, vestImage), List.of(png(0xCC1100), teeBack), user);
+        assertNotEquals(identity, saved.get().getRequestFingerprint());
+    }
+
+    @Test void mixedFrontOnlyAndBackOnlyStylesUseOnlyTheirOwnFacesForEveryColor() {
+        setTemplate(tee, withBack(vest));
+        var settings = new ProductPrintProductionService.Settings("art", "template", 3L, true, List.of("vest","tee"),
+                List.of(new ProductPrintProductionService.SideSelection("tee", "art", null),
+                        new ProductPrintProductionService.SideSelection("vest", null, "art")));
+        production.prepare("source", settings, List.of(vestImage, teeImage), List.of(teeImage), user);
+        var sides = ProductPrintProductionService.PrintSideLayout.read(saved.get(), json);
+        var work = plan().work();
+        assertEquals(5, work.pairs().size());
+        for (var pair : work.pairs()) {
+            var output = work.slots().get(pair.output());
+            assertTrue(output.label().startsWith("Tank · "));
+            assertEquals(sides.getLast().frontStorageKey(), work.slots().get(pair.front()).sourceKey());
+            assertEquals(sides.getLast().backStorageKey(), work.slots().get(pair.back()).sourceKey());
+        }
+        var fronts = work.slots().stream().filter(slot -> slot.label().startsWith("Classic · ")).toList();
+        assertEquals(5, fronts.size());
+        assertTrue(fronts.stream().allMatch(slot -> sides.getFirst().frontStorageKey().equals(slot.sourceKey())));
+    }
+
+    @Test void explicitFrontOnlyRecoversTheSameDraftAsThePreviousClient() {
+        var selection = new ProductPrintProductionService.Settings("art", "template", 3L, true, List.of("vest"));
+        production.prepare("source", selection, List.of(vestImage), user);
+        String identity = saved.get().getRequestFingerprint();
+        rows.clear(); images.clear();
+        var explicit = new ProductPrintProductionService.Settings("art", "template", 3L, true, List.of("vest"),
+                List.of(new ProductPrintProductionService.SideSelection("vest", "art", null)));
+        production.prepare("source", explicit, List.of(vestImage), List.of(), user);
+        assertEquals(identity, saved.get().getRequestFingerprint());
+        var side = ProductPrintProductionService.PrintSideLayout.read(saved.get(), json).getFirst();
+        assertNull(side.pairedStorageKey());
+        assertNull(side.backResultId());
+        assertNotNull(side.frontStorageKey());
+    }
+
+    @Test void checksBothSourceOwnershipAndBackBaseBeforeCreatingAnyProductionRow() {
+        var back = new ProductPrintProductionService.SideSelection("tee", null, "art");
+        var select = new ProductPrintProductionService.Settings("art","template",3L,true,List.of("tee"),List.of(back));
+        assertThrows(BusinessException.class, () -> production.prepare("source", select, List.of(teeImage), List.of(vestImage), user));
+        setTemplate(withBack(tee), vest);
+        assertThrows(BusinessException.class, () -> production.prepare("source", select, List.of(teeImage), List.of(), user));
+        var unowned = new ProductPrintProductionService.Settings("art","template",3L,true,List.of("tee"),
+                List.of(new ProductPrintProductionService.SideSelection("tee","art","foreign-result")));
+        assertThrows(BusinessException.class, () -> production.prepare("source", unowned, List.of(teeImage), List.of(vestImage), user));
+        assertThrows(BusinessException.class, () -> production.prepare("source", selection, List.of(vestImage, teeImage), List.of(vestImage), user));
+        assertNull(saved.get());
+    }
+
     @Test void preparesOneProductWithSixtyDistinctOffersAndBindsEachGarmentToItsFiveColors() throws Exception {
         var shortMasterChart = new ProductCaptureTemplateService.VariantView(tee.id(), tee.name(), tee.imageId(),
                 tee.image(), tee.filename(), tee.colors(), tee.styleCode(), tee.sizes(), tee.listingProfiles(),
@@ -200,7 +294,7 @@ class ProductMultiStylePrintTest {
         when(workflow.getOrganizationId()).thenReturn("org");
         when(workflow.getCaptureId()).thenReturn(draft.id());
         var missingJobs = java.util.Collections.nCopies(plan.slots().size(), null);
-        ReflectionTestUtils.invokeMethod(service, "preparePrintPlan", workflow, saved.get(), plan, missingJobs);
+        ReflectionTestUtils.invokeMethod(service, "preparePrintPlan", workflow, saved.get(), plan.work(), missingJobs);
         assertEquals(12, insertions.size());
         for (int i = 0; i < insertions.size(); i++) {
             var args = insertions.get(i);
@@ -211,7 +305,7 @@ class ProductMultiStylePrintTest {
         }
         when(imageMapper.selectList(any())).thenReturn(images.reversed());
         assertThrows(BusinessException.class, () -> ReflectionTestUtils.invokeMethod(service, "preparePrintPlan",
-                workflow, saved.get(), plan, missingJobs));
+                workflow, saved.get(), plan.work(), missingJobs));
         assertEquals(12, insertions.size());
     }
 

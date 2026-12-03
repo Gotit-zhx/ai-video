@@ -24,7 +24,7 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/v1/product-print-capture")
 public class ProductPrintCaptureController {
     public record LookupRequest(String url) {}
-    public record ExtractRequest(String imageId, boolean confirmed) {}
+    public record ExtractRequest(String imageId, boolean confirmed, String sourceSide) {}
     public record BananaRetryRequest(boolean confirmed) {}
 
     private final ProductPrintCaptureService service;
@@ -102,8 +102,16 @@ public class ProductPrintCaptureController {
     @PostMapping(path = "/{captureId}/production", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ApiResponse<ProductPrintProductionService.Draft> prepareProduction(
             @PathVariable String captureId, @RequestPart("settings") ProductPrintProductionService.Settings settings,
-            @RequestPart("image") java.util.List<MultipartFile> images, @AuthenticationPrincipal PlatformPrincipal user) {
-        return ApiResponse.ok(production.prepare(captureId, settings, images, user));
+            @RequestPart("image") java.util.List<MultipartFile> images,
+            @RequestPart(value = "backImage", required = false) java.util.List<MultipartFile> backImages,
+            @AuthenticationPrincipal PlatformPrincipal user) {
+        return ApiResponse.ok(production.prepare(captureId, settings, images, backImages, user));
+    }
+
+    @PostMapping("/{captureId}/analyze-print-sides")
+    public ApiResponse<ProductPrintCaptureService.PrintSides> analyzePrintSides(@PathVariable String captureId,
+            @RequestBody ExtractRequest request, @AuthenticationPrincipal PlatformPrincipal user) {
+        return ApiResponse.ok(service.analyzePrintSides(captureId, request.imageId(), request.confirmed(), user));
     }
 
     @PostMapping("/{captureId}/extract")
@@ -111,6 +119,6 @@ public class ProductPrintCaptureController {
                                                             @RequestBody ExtractRequest request,
                                                             @RequestHeader("Idempotency-Key") String key,
                                                             @AuthenticationPrincipal PlatformPrincipal user) {
-        return ApiResponse.ok(service.extract(captureId, request.imageId(), request.confirmed(), key, user));
+        return ApiResponse.ok(service.extract(captureId, request.imageId(), request.confirmed(), key, request.sourceSide(), user));
     }
 }

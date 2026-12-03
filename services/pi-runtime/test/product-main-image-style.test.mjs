@@ -295,3 +295,22 @@ test('validation progress preserves elapsed time instead of resetting it to zero
   assert.equal(progress.at(-1).stage, 'VALIDATING');
   assert.equal(progress.at(-1).elapsedSeconds, 120);
 });
+
+test('print analysis distinguishes front, back, unidentifiable and blank sides', async () => {
+  const request = {model:{apiKey:'test'},image:{mimeType:'image/png',data:'AA=='},context:{analysisType:'GARMENT_PRINT_SIDES_V1'}};
+  const front = {side:'FRONT', description:'胸前小花'};
+  const back = {side:'BACK', description:'后背数字28'};
+  async function analyze(prints) {
+    return runPosterAnalysis(request,async (_model,_key,prompt,_context,images) => {
+      assert.match(prompt,/不可见的一面不返回条目/);
+      assert.equal(images.length,1);
+      return JSON.stringify({prints});
+    },JSON.parse);
+  }
+  for(const prints of [[front,back],[back],[front],[],[{side:'UNKNOWN',description:'图案特写'}]]) {
+    assert.deepEqual((await analyze(prints)).result,{prints});
+  }
+  for(const prints of [[front,front],[{side:'BACK',description:''}],[{side:'LEFT',description:'x'}]]) {
+    await assert.rejects(analyze(prints),{failureCode:'PRINT_SIDES_INVALID'});
+  }
+});

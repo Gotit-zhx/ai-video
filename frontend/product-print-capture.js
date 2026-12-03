@@ -20,7 +20,11 @@
   let revision = 0;
   let imageRevision = 0;
   let capture = null;
-  let activeResult = null;
+  let activeResult = null, defaultResult = null, editSide = 'FRONT';
+  const assignments = new Map();
+  const analyses = new Map();
+  const reviewOtherFaces = new Set();
+  const sideLabels = {FRONT: '正面', BACK: '背面', UNKNOWN: '面向待确认'};
   let printRevision = 0;
   let templatesLoading = false;
   let historyReady = false;
@@ -44,31 +48,53 @@
 
   const blocksExtraction = result => result.status !== 'PREPARED';
   const awaitingResult = result => ['SUBMITTING', 'UNKNOWN'].includes(result.status);
-  const completedSource = id => [...results.values()].some(result => result.imageId === id && blocksExtraction(result));
-  const selectable = id => !completedSource(id) && !failures.get(id)?.uncertain && failures.get(id)?.status !== 'REJECTED';
+  const attemptKey = (imageId, side) => side ? imageId + ':' + side : imageId;
+  function attempted(imageId, side) {
+    return [...results.values()].some(result => result.imageId === imageId && blocksExtraction(result)
+      && (result.sourceSide === side || ((!result.sourceSide || result.sourceSide === 'UNKNOWN')
+          && (!result.imageUrl || !reviewOtherFaces.has(imageId)))))
+      || [failures.get(imageId), failures.get(attemptKey(imageId, side))].some(failure => failure?.uncertain || failure?.status === 'REJECTED');
+  }
+  const selectable = id => !attempted(id, 'FRONT') || !attempted(id, 'BACK');
+  function chosenSides(choice) {
+    return choice === 'BOTH' ? ['FRONT', 'BACK'] : ['FRONT', 'BACK', 'UNKNOWN'].includes(choice) ? [choice] : [];
+  }
+  function extractionJobs() {
+    return [...selectedIds].flatMap(imageId => chosenSides(analyses.get(imageId)?.choice)
+      .filter(side => !attempted(imageId, side)).map(side => ({imageId, side})));
+  }
 
   function updateActions() {
     const count = [...selectedIds].filter(selectable).length;
     get('source-images').querySelectorAll('input').forEach(input => {
       const saved = [...results.values()].find(result => result.imageId === input.value && result.imageUrl);
-      input.disabled = !saved && (busy || !historyReady || !selectable(input.value));
-      input.checked = selectedIds.has(input.value) || Boolean(saved && saved.id === activeResult);
+      input.disabled = busy || Boolean(preparation) || !historyReady || (!saved && !selectable(input.value));
+      input.checked = selectedIds.has(input.value) || Boolean(saved && !selectable(input.value) && saved.id === activeResult);
       input.closest('label').toggleAttribute('data-extracted', Boolean(saved));
     });
     get('source-images').querySelectorAll('button').forEach(button => { button.disabled = busy || Boolean(preparation); });
     get('recent').querySelectorAll('button').forEach(button => { button.disabled = busy; });
     get('upload').disabled = get('upload-files').disabled = busy || Boolean(preparation);
     get('upload-close').disabled = busy;
-    get('produce').disabled = busy || Boolean(preparation) || templatesLoading
-      || !selectedVariants.size || !base || !print || canvas.hidden || canvas.dataset.preview !== 'composition';
+    get('produce').disabled = busy || Boolean(preparation) || templatesLoading || !base || canvas.hidden
+      || canvas.dataset.preview !== 'composition' || !readyForProduction();
+    get('edit-side').disabled = get('side-print').disabled = busy || Boolean(preparation) || templatesLoading;
     get('style').disabled = !templates.length || templatesLoading || Boolean(preparation);
     get('variant-choices').disabled = templatesLoading || Boolean(preparation);
     get('preview-variant').disabled = templatesLoading || Boolean(preparation) || !selectedVariants.size;
     for (const name of [...Object.keys(positionDefaults), 'reset-position']) get(name).disabled = Boolean(preparation);
     get('refresh-results').disabled = busy || !capture;
-    get('confirm-model').disabled = busy || !count || !historyReady;
-    get('extract').disabled = busy || !count || !historyReady || !get('confirm-model').checked;
-    get('extract').textContent = count ? `提取 ${count} 张` : '提取印花';
+    const pendingAnalysis = [...selectedIds].filter(id => !analyses.has(id));
+    const jobs = extractionJobs();
+    const canSubmit = count > 0 && (pendingAnalysis.length > 0 || jobs.length > 0);
+    get('confirm-model').disabled = busy || !canSubmit || !historyReady;
+    get('extract').disabled = busy || !canSubmit || !historyReady || !get('confirm-model').checked;
+    get('extract').textContent = pendingAnalysis.length ? `识别 ${pendingAnalysis.length} 张图的印花面`
+      : jobs.length ? `提取 ${jobs.length} 个印花面` : '提取印花';
+    get('analysis-choices').querySelectorAll('select').forEach(select => { select.disabled = busy; });
+    get('confirm-model').closest('label').lastChild.textContent = pendingAnalysis.length
+      ? ' 确认识别费用，调用 AI 分析所选图片的正反面印花。'
+      : ' 确认按所选印花面提取并计费。GPT Image 2.6 拒绝时会改用 Banana 一次。';
   }
 
   async function request(path, options = {}) {
@@ -223,6 +249,13 @@
     printRevision++;
     capture = activeResult = print = base = null;
     renderCurrentCapture();
+    assignments.clear();
+    analyses.clear();
+    reviewOtherFaces.clear();
+    defaultResult = null;
+    editSide = 'FRONT';
+    get('side-controls').hidden = true;
+    renderAnalysisChoices();
     results.clear();
     failures.clear();
     selectedIds.clear();
@@ -260,13 +293,14 @@
       input.setAttribute('aria-label', `商品图 ${index + 1}`);
       input.addEventListener('change', () => {
         const saved = [...results.values()].find(result => result.imageId === photo.id && result.imageUrl);
-        if (saved) {
+        if (saved && !selectable(photo.id)) {
           void showResult(saved);
           return;
         }
         if (input.checked) selectedIds.add(photo.id);
         else selectedIds.delete(photo.id);
         get('confirm-model').checked = false;
+        renderAnalysisChoices();
         updateActions();
       });
       const surface = document.createElement('span');
@@ -307,6 +341,8 @@
       const remaining = new Set(source.images.map(photo => photo.id));
       for (const id of selectedIds) if (!remaining.has(id)) selectedIds.delete(id);
       get('confirm-model').checked = false;
+      analyses.delete(imageId);
+      renderAnalysisChoices();
       renderSource();
       status('source-status', source.images.length ? '已删除图片' : '此记录暂无商品图。');
     } catch (error) {
@@ -328,15 +364,16 @@
 
   function resultLabel(result) {
     const index = capture.images.findIndex(photo => photo.id === result.imageId);
-    return index < 0 ? '已采集商品图' : `商品图 ${index + 1}`;
+    const photo = index < 0 ? '已采集商品图' : `商品图 ${index + 1}`;
+    return sideLabels[result.sourceSide] ? photo + ' · ' + sideLabels[result.sourceSide] : photo;
   }
 
   function renderResults() {
     const gallery = get('results');
     const focused = gallery.contains(document.activeElement) ? document.activeElement.dataset.result : null;
     gallery.replaceChildren();
-    const pendingEntries = [...failures].filter(([imageId]) => !completedSource(imageId))
-      .map(([imageId, failure]) => ({imageId, ...failure}));
+    const pendingEntries = [...failures.values()].filter(failure => ![...results.values()].some(result =>
+      result.imageId === failure.imageId && blocksExtraction(result) && (!result.sourceSide || result.sourceSide === failure.sourceSide)));
     const entries = [...results.values()].filter(blocksExtraction).concat(pendingEntries);
     for (const result of entries) {
       const item = document.createElement('div');
@@ -360,6 +397,25 @@
         const title = document.createElement('strong');
         title.textContent = label;
         item.append(title);
+      }
+      if (url && !['FRONT','BACK'].includes(result.sourceSide) && !reviewOtherFaces.has(result.imageId)
+          && capture.images.some(photo => photo.id === result.imageId)) {
+        const review = document.createElement('button');
+        review.type = 'button';
+        review.className = 'quiet-button';
+        review.disabled = busy || Boolean(preparation);
+        review.textContent = '识别其他面';
+        review.setAttribute('aria-label', label + '，识别其他面');
+        review.onclick = () => {
+          if (busy || preparation) return;
+          reviewOtherFaces.add(result.imageId);
+          selectedIds.add(result.imageId);
+          get('confirm-model').checked = false;
+          renderResults();
+          updateActions();
+          get('confirm-model').focus();
+        };
+        item.append(review);
       }
       if (['RESULT_RECEIVED','ARCHIVE_PENDING'].includes(result.status)) {
         const archive = document.createElement('button');
@@ -401,12 +457,65 @@
     }
   }
 
+  function assignedResult(variant, side) {
+    const saved = assignments.get(variantKey(variant));
+    if (side === 'BACK' && !variant.backImage) return null;
+    if (saved && side in saved) return saved[side];
+    const suggested = results.get(defaultResult)?.sourceSide === 'BACK' ? 'BACK' : 'FRONT';
+    return side === suggested ? defaultResult : null;
+  }
+
+  function assignResult(variant, side, id) {
+    const key = variantKey(variant);
+    const values = assignments.get(key) || {};
+    values[side] = id || null;
+    assignments.set(key, values);
+  }
+
+  function readyForProduction() {
+    const chosen = selectedTemplate()?.variants.filter(variant => selectedVariants.has(variantKey(variant)));
+    return Boolean(chosen?.length && chosen.every(variant => assignedResult(variant, 'FRONT') || assignedResult(variant, 'BACK')));
+  }
+
+  function renderSideControls() {
+    get('side-controls').hidden = !activeVariant;
+    if (!activeVariant) return;
+    if (!activeVariant.backImage) editSide = 'FRONT';
+    const sideSelect = get('edit-side');
+    sideSelect.querySelector('[value="BACK"]').disabled = !activeVariant.backImage;
+    sideSelect.value = editSide;
+    const select = get('side-print');
+    select.replaceChildren(new Option('无印花', ''));
+    for (const result of results.values()) if (result.imageUrl) select.add(new Option(resultLabel(result), result.id));
+    select.value = assignedResult(activeVariant, editSide) || '';
+  }
+
   async function showResult(result) {
-    if (!result?.imageUrl) return;
+    if (!result?.imageUrl || preparation) return;
+    if (activeVariant) {
+      const side = result.sourceSide === 'FRONT' ? 'FRONT' : result.sourceSide === 'BACK' && activeVariant.backImage ? 'BACK' : editSide;
+      assignResult(activeVariant, side, result.id);
+      if (editSide !== side) {
+        editSide = side;
+        await loadStyleBase(activeVariant);
+        return;
+      }
+    } else {
+      defaultResult = result.id;
+    }
+    renderSideControls();
+    await displayArtwork(result);
+  }
+
+  async function displayArtwork(result) {
     const run = ++printRevision;
-    activeResult = result.id;
+    activeResult = result?.id || null;
     print = null;
     renderResults(); updateActions();
+    if (!result) {
+      if (base) showComposition();
+      return;
+    }
     clearPreview('正在读取印花…');
     try {
       const image = await loadImage(result.imageUrl);
@@ -457,17 +566,19 @@
           results.set(result.id, {...result, imageUrl: result.imageUrl || (
             result.status === 'RESULT_RECEIVED' ? previous?.imageUrl : null)});
         }
-        if (blocksExtraction(result)) selectedIds.delete(result.imageId);
+        if (!selectable(result.imageId)) selectedIds.delete(result.imageId);
       }
       historyReady = true;
-      for (const [imageId, failure] of failures) {
-        if (completedSource(imageId)) failures.delete(imageId);
+      for (const [key, failure] of failures) {
+        if ([...results.values()].some(result => result.imageId === failure.imageId && blocksExtraction(result)
+            && (!result.sourceSide || result.sourceSide === failure.sourceSide))) failures.delete(key);
         else if (failure.uncertain) failure.uncertain = false;
       }
       const recoveryUnavailable = data.some(result => failedLookups.has(result.id) && awaitingResult(result));
       status('results-status', recoveryUnavailable ? '部分原请求结果暂不可读取，稍后可刷新。' : '', recoveryUnavailable);
       renderResults();
-      if (!activeResult) void showResult([...results.values()].find(result => result.imageUrl));
+      renderSideControls();
+      if (!defaultResult) void showResult([...results.values()].find(result => result.imageUrl));
       get('result-section').hidden = !results.size && !failures.size;
     } catch (error) {
       if (capture !== source) return;
@@ -573,14 +684,68 @@
       }
     }
   });
-  function extractionKey(imageId) {
+  function renderAnalysisChoices() {
+    const panel = get('analysis-choices');
+    panel.replaceChildren();
+    for (const imageId of selectedIds) {
+      const analysis = analyses.get(imageId);
+      if (!analysis) continue;
+      const label = document.createElement('label');
+      label.append(document.createTextNode(resultLabel({imageId})));
+      const select = document.createElement('select');
+      for (const [value, text] of [['', '选择要提取的面'], ['FRONT', '正面印花'], ['BACK', '背面印花'], ['BOTH', '正面和背面'], ['UNKNOWN', '提取可见印花（面向不明）'], ['NONE', '跳过这张']]) {
+        select.add(new Option(text, value));
+      }
+      select.value = analysis.choice;
+      select.onchange = () => {
+        analysis.choice = select.value;
+        get('confirm-model').checked = false;
+        updateActions();
+      };
+      label.append(select);
+      if (analysis.summary) {
+        const note = document.createElement('small');
+        note.textContent = analysis.summary;
+        label.append(note);
+      }
+      panel.append(label);
+    }
+    panel.hidden = !panel.children.length;
+  }
+
+  async function analyzeImages(source, ids) {
+    for (const [index, imageId] of ids.entries()) {
+      status('extract-status', `识别印花面 ${index + 1} / ${ids.length}…`);
+      try {
+        const data = await request(`${endpoint}/${encodeURIComponent(source.captureId)}/analyze-print-sides`, {
+          method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({imageId, confirmed: true})
+        });
+        if (capture !== source) return;
+        if (data.imageId !== imageId || !Array.isArray(data.prints)) throw new Error('识别结果无效');
+        const sides = new Set(data.prints.map(print => print.side).filter(side => ['FRONT','BACK','UNKNOWN'].includes(side) && !attempted(imageId, side)));
+        let choice = sides.has('FRONT') && sides.has('BACK') ? 'BOTH'
+          : sides.size === 1 ? [...sides][0] : data.prints.length ? '' : 'NONE';
+        // Earlier extractions did not distinguish faces. Let the operator choose the missing side.
+        if (reviewOtherFaces.has(imageId) && data.prints.length) choice = '';
+        const summary = data.prints.map(print => [sideLabels[print.side], print.description].filter(Boolean).join(' · ')).join('，');
+        analyses.set(imageId, {choice, summary: summary || '未识别到印花'});
+      } catch {
+        if (capture !== source) return;
+        analyses.set(imageId, {choice: '', summary: '识别失败，请手动选择印花面。'});
+      }
+    }
+    renderAnalysisChoices();
+    status('extract-status', '核对印花面后确认提取。');
+  }
+
+  function extractionKey(imageId, side) {
     const entry = ['heyi:print-extraction', currentUser?.organizationId, currentUser?.userId,
-      capture.captureId, imageId].join(':');
+      capture.captureId, imageId, side].join(':');
     if (attempts.has(entry)) return attempts.get(entry);
     let key;
     try { key = sessionStorage.getItem(entry); } catch { /* Storage may be disabled. */ }
     if (!key) {
-      const stable = `v2-${capture.captureId}-${imageId}`;
+      const stable = `v3${side[0].toLowerCase()}-${capture.captureId}-${imageId}`;
       key = /^[A-Za-z0-9_-]{8,80}$/.test(stable) ? stable : crypto.randomUUID();
       try { sessionStorage.setItem(entry, key); } catch { /* The active page still remembers the key. */ }
     }
@@ -599,31 +764,39 @@
     get('monitor-print').textContent = '提取中';
     renderResults(); updateActions();
     try {
-      for (const [index, imageId] of batch.entries()) {
-        status('extract-status', `正在处理 ${index + 1} / ${batch.length} 张…`);
+      const pendingAnalysis = batch.filter(id => !analyses.has(id));
+      if (pendingAnalysis.length) {
+        await analyzeImages(source, pendingAnalysis);
+        return;
+      }
+      const jobs = extractionJobs();
+      for (const [index, {imageId, side}] of jobs.entries()) {
+        const key = attemptKey(imageId, side);
+        status('extract-status', `正在提取 ${index + 1} / ${jobs.length} 个印花面…`);
         try {
           const data = await request(`${endpoint}/${encodeURIComponent(source.captureId)}/extract`, {
             method: 'POST',
-            headers: {'Content-Type': 'application/json', 'Idempotency-Key': extractionKey(imageId)},
-            body: JSON.stringify({imageId, confirmed: true})
+            headers: {'Content-Type': 'application/json', 'Idempotency-Key': extractionKey(imageId, side)},
+            body: JSON.stringify({imageId, confirmed: true, sourceSide: side})
           });
           if (capture !== source) return;
           if (!data.id) throw new Error('提取结果读取不完整');
-          results.set(data.id, {...data, imageId});
-          failures.delete(imageId);
-          if (!activeResult && data.imageUrl) void showResult(data);
+          results.set(data.id, {...data, imageId, sourceSide: data.sourceSide || side});
+          failures.delete(key);
+          if (!defaultResult && data.imageUrl) void showResult(results.get(data.id));
         } catch (error) {
           if (capture !== source) return;
           const rejected = error.status === 409 && error.message.endsWith(rejectionSuffix);
-          failures.set(imageId, {
+          failures.set(key, {imageId, sourceSide: side,
             uncertain: !rejected,
             status: rejected ? 'REJECTED' : 'UNKNOWN',
             message: rejected ? error.message.slice(0, -rejectionSuffix.length) : error.message
           });
         }
-        selectedIds.delete(imageId);
         renderResults(); updateActions();
       }
+      for (const imageId of batch) selectedIds.delete(imageId);
+      renderAnalysisChoices();
       await refreshResults(true);
       if (capture === source) status('extract-status');
     } finally {
@@ -689,7 +862,7 @@
       status('template-state', templates.length ? '' : '上传款式底图后即可套版。');
       if (previous) {
         syncVariantControls(selected, false);
-        if (!base || activeVariant?.image !== previousVariant?.image || variantKey(activeVariant) !== variantKey(previousVariant)) {
+        if (!base || activeVariant?.image !== previousVariant?.image || activeVariant?.backImage !== previousVariant?.backImage || variantKey(activeVariant) !== variantKey(previousVariant)) {
           await loadStyleBase(activeVariant);
         }
       }
@@ -719,6 +892,8 @@
     const variants = template?.variants || [];
     const available = variants.filter(variant => imageUrl(variant.image, true));
     if (reset) {
+      assignments.clear();
+      editSide = results.get(defaultResult)?.sourceSide === 'BACK' ? 'BACK' : 'FRONT';
       placements.clear();
       selectedVariants.clear();
       activeVariant = null;
@@ -752,6 +927,7 @@
       chosen.forEach(variant => select.add(new Option(variantName(variant), variantKey(variant))));
       if (activeVariant) select.value = variantKey(activeVariant);
     }
+    renderSideControls();
     updateActions();
   }
 
@@ -794,17 +970,20 @@
 
   function paintComposition(target, background, artwork, position) {
     const context = target.getContext('2d');
-    const rect = placement(target, artwork, position);
     context.clearRect(0, 0, target.width, target.height);
     context.drawImage(background, 0, 0, target.width, target.height);
+    if (!artwork) return null;
+    const rect = placement(target, artwork, position);
     context.drawImage(artwork.bitmap, artwork.left, artwork.top, artwork.width, artwork.height,
       rect.x, rect.y, rect.width, rect.height);
     return rect;
   }
 
   function draw() {
-    if (!base || !print) return;
-    const {x, y, width, height} = paintComposition(canvas, base, print, currentPosition());
+    if (!base) return;
+    const rect = paintComposition(canvas, base, print, currentPosition());
+    if (!rect) return;
+    const {x, y, width, height} = rect;
     Object.assign(printBox.style, {
       left: `${x / canvas.width * 100}%`, top: `${y / canvas.height * 100}%`,
       width: `${width / canvas.width * 100}%`, height: `${height / canvas.height * 100}%`
@@ -856,7 +1035,7 @@
       if (reset) get(name).value = value;
       get(`${name}-value`).textContent = `${get(name).value}%`;
     }
-    if (activeVariant && base) placements.set(variantKey(activeVariant), currentPosition());
+    if (activeVariant && base) placements.set(variantKey(activeVariant) + ':' + editSide, currentPosition());
     draw();
   }
 
@@ -867,7 +1046,7 @@
   }
 
   function showComposition() {
-    if (!base || !print) return;
+    if (!base || (activeResult && !print)) return;
     sizeComposition(canvas, base);
     updatePosition();
     canvas.dataset.preview = 'composition';
@@ -875,27 +1054,32 @@
     get('composition-heading').textContent = '套版预览';
     status('preview-state');
     canvas.hidden = false;
-    printBox.hidden = get('adjust-hint').hidden = false;
+    printBox.hidden = get('adjust-hint').hidden = !print;
+    if (!print) setArrange(false);
     updateActions();
     status('production-status');
-    get('arrange').disabled = false;
-    get('monitor-layout').textContent = '可排版';
+    get('arrange').disabled = !print;
+    get('monitor-layout').textContent = print ? '可排版' : '本面无印花';
     get('download').disabled = false;
   }
 
   async function loadStyleBase(style) {
+    renderSideControls();
     const run = ++imageRevision;
     const wasArranging = !get('placement').hidden;
     base = null;
-    showArtworkPreview();
+    if (print) showArtworkPreview();
+    else clearPreview('请选择印花。');
+    const chosen = style ? assignedResult(style, editSide) : defaultResult;
+    if (chosen !== activeResult || (chosen && !print)) void displayArtwork(results.get(chosen));
     status('template-state', style ? '正在加载款式底图…' : selectedTemplate() ? '请选择上架版型。' : '');
     if (!style) return;
     try {
-      const image = await loadImage(style.image);
+      const image = await loadImage(editSide === 'BACK' ? style.backImage : style.image);
       if (run !== imageRevision) return;
       base = image;
       status('template-state');
-      const position = placements.get(variantKey(style)) || positionDefaults;
+      const position = placements.get(variantKey(style) + ':' + editSide) || positionDefaults;
       for (const [name, value] of Object.entries(position)) get(name).value = value;
       showComposition();
       if (wasArranging && print) setArrange(true);
@@ -903,6 +1087,18 @@
       if (run === imageRevision) status('template-state', '款式底图读取失败，请重新选择款式。', true);
     }
   }
+
+  get('edit-side').addEventListener('change', event => {
+    if (!activeVariant || preparation) return;
+    editSide = event.target.value;
+    void loadStyleBase(activeVariant);
+  });
+
+  get('side-print').addEventListener('change', event => {
+    if (!activeVariant || preparation) return;
+    assignResult(activeVariant, editSide, event.target.value);
+    void displayArtwork(results.get(event.target.value));
+  });
 
   get('style').addEventListener('change', () => {
     syncVariantControls(selectedTemplate(), true);
@@ -1021,16 +1217,19 @@
   for (const name of Object.keys(positionDefaults)) get(name).addEventListener('input', () => updatePosition());
   get('reset-position').addEventListener('click', () => updatePosition(true));
   get('produce').addEventListener('click', async () => {
-    if (preparation || busy || templatesLoading || !capture || !activeResult || !print || !base || canvas.hidden || canvas.dataset.preview !== 'composition'
+    if (preparation || busy || templatesLoading || !capture || !readyForProduction() || !base || canvas.hidden || canvas.dataset.preview !== 'composition'
         || !hasAnyPermission('product:publish')) return;
     const template = selectedTemplate();
     if (!template) return;
     const variants = template.variants.filter(variant => selectedVariants.has(variantKey(variant)));
     if (!variants.length) return;
-    const pending = {captureId: capture.captureId, resultId: activeResult, templateId: template.id,
+    const sides = variants.map(variant => ({variantId: variant.id,
+      frontResultId: assignedResult(variant, 'FRONT'), backResultId: assignedResult(variant, 'BACK')}));
+    const resultId = sides[0].frontResultId || sides[0].backResultId;
+    const pending = {captureId: capture.captureId, resultId, previewId: activeResult, templateId: template.id,
       templateVersion: template.version, org: currentUser?.organizationId, print, base, activeVariant};
     const current = () => preparation === pending && currentUser?.organizationId === pending.org
-      && capture?.captureId === pending.captureId && activeResult === pending.resultId
+      && capture?.captureId === pending.captureId && activeResult === pending.previewId
       && get('style').value === pending.templateId && location.hash.split('?')[0] === '#product-print-capture'
       && print === pending.print && base === pending.base && !canvas.hidden && canvas.dataset.preview === 'composition';
     preparation = pending;
@@ -1040,27 +1239,41 @@
       const {resultId, templateId, templateVersion} = pending;
       const settings = {resultId, templateId, templateVersion, templateOnly: true};
       if (template.variants.length > 1) settings.variantIds = variants.map(variant => variant.id);
+      if (sides.every(side => side.variantId)) {
+        settings.printSides = sides;
+        settings.variantIds = variants.map(variant => variant.id);
+      }
       const body = new FormData();
       body.append('settings', new Blob([JSON.stringify(settings)], {type: 'application/json'}));
       const output = document.createElement('canvas');
       let totalBytes = 0;
       for (const [index, variant] of variants.entries()) {
-        let target = canvas;
-        if (variant !== pending.activeVariant) {
-          let background;
-          try { background = await loadImage(variant.image); }
-          catch { throw new Error(`${variantName(variant)}的底图读取失败，请重试。`); }
+        for (const side of ['FRONT', 'BACK']) {
+          const id = side === 'FRONT' ? sides[index].frontResultId : sides[index].backResultId;
+          if (side === 'BACK' && !id) continue;
+          let target = canvas;
+          if (variant !== pending.activeVariant || side !== editSide) {
+            let background;
+            try { background = await loadImage(side === 'FRONT' ? variant.image : variant.backImage); }
+            catch { throw new Error(`${variantName(variant)}的${sideLabels[side]}底图读取失败，请重试。`); }
+            if (!current()) return;
+            let artwork = null;
+            if (id) {
+              artwork = id === pending.previewId ? pending.print : cropArtwork(await loadImage(results.get(id)?.imageUrl));
+              if (!current()) return;
+            }
+            sizeComposition(output, background);
+            paintComposition(output, background, artwork, placements.get(variantKey(variant) + ':' + side) || positionDefaults);
+            target = output;
+          }
+          const png = await new Promise(resolve => target.toBlob(resolve, 'image/png'));
           if (!current()) return;
-          sizeComposition(output, background);
-          paintComposition(output, background, pending.print, placements.get(variantKey(variant)) || positionDefaults);
-          target = output;
+          if (!png || png.size > 8 * 1024 * 1024) throw new Error(`${variantName(variant)}的套版图导出失败或大于 8 MiB，请调整后重试。`);
+          totalBytes += png.size;
+          if (totalBytes > 99 * 1024 * 1024) throw new Error('套版图总计超过 99 MiB，请缩小底图或减少版型。');
+          if (side === 'BACK') body.append('backImage', png, `back-${index + 1}.png`);
+          else body.append('image', png, settings.variantIds ? `composition-${index + 1}.png` : 'composition.png');
         }
-        const png = await new Promise(resolve => target.toBlob(resolve, 'image/png'));
-        if (!current()) return;
-        if (!png || png.size > 8 * 1024 * 1024) throw new Error(`${variantName(variant)}的套版图导出失败或大于 8 MiB，请调整后重试。`);
-        totalBytes += png.size;
-        if (totalBytes > 99 * 1024 * 1024) throw new Error('套版图总计超过 99 MiB，请缩小底图或减少版型。');
-        body.append('image', png, settings.variantIds ? `composition-${index + 1}.png` : 'composition.png');
       }
       output.width = output.height = 1;
       const draft = await request(endpoint + '/' + encodeURIComponent(pending.captureId) + '/production', {
@@ -1118,7 +1331,7 @@
     if (id && /^[a-f0-9-]{36}$/i.test(id) && id !== handoffId && !busy) {
       handoffId = id;
       void readSource(id);
-    } else if (print && !busy) {
+    } else if (defaultResult && !busy) {
       void loadTemplates();
     }
   }

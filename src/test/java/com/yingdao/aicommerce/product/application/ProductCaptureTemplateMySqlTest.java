@@ -104,6 +104,36 @@ class ProductCaptureTemplateMySqlTest {
         assertEquals(HttpStatus.NOT_FOUND,assertThrows(BusinessException.class,()->service.image(image,other)).getStatus());
         assertEquals(HttpStatus.NOT_FOUND,assertThrows(BusinessException.class,()->service.save(UUID.randomUUID().toString(),input,other)).getStatus());
     }
+    @Test void savesBackImageWithTenantOwnershipAndDistinguishesAnOldClientFromAnExplicitRemoval() throws Exception {
+        var bitmap = new BufferedImage(128, 128, BufferedImage.TYPE_INT_RGB);
+        bitmap.setRGB(1, 1, 0x335511);
+        var out = new ByteArrayOutputStream();
+        ImageIO.write(bitmap, "png", out);
+        var backFile = new MockMultipartFile("file", "back.png", "image/png", out.toByteArray());
+        var other = ProductCaptureTemplateServiceTest.user("other-org", "product:edit");
+        var foreignBack = service.upload(backFile, other).id();
+        var back = service.upload(backFile, owner).id();
+        var id = UUID.randomUUID().toString();
+        var base = value(0, "A10", upload()).variants().getFirst();
+        java.util.function.Function<String, ProductCaptureTemplateService.Variant> withBack = imageId ->
+                new ProductCaptureTemplateService.Variant(base.id(), base.name(), base.imageId(), base.colors(), base.styleCode(),
+                        base.sizes(), base.listingProfiles(), null, null, null, imageId);
+        assertThrows(BusinessException.class, () -> service.save(id, new ProductCaptureTemplateService.Save(0,"A10","",
+                List.of(withBack.apply(foreignBack))), owner));
+        var saved = service.save(id, new ProductCaptureTemplateService.Save(0,"A10","",List.of(withBack.apply(back))), owner);
+        var restored = service.requirePrintBase(id, owner).variants().getFirst();
+        assertEquals(base.imageId(), restored.imageId());
+        assertEquals(back, restored.backImageId());
+        assertEquals("back.png", restored.backFilename());
+        assertTrue(restored.backImage().endsWith("/images/" + back));
+        var old = service.save(id, new ProductCaptureTemplateService.Save(saved.version(),"A10","",List.of(base)),owner);
+        assertEquals(back, old.variants().getFirst().backImageId());
+        service.save(id, new ProductCaptureTemplateService.Save(old.version(),"A10","",List.of(withBack.apply(""))),owner);
+        restored = service.requirePrintBase(id, owner).variants().getFirst();
+        assertNull(restored.backImageId());
+        assertEquals(base.imageId(), restored.imageId());
+    }
+
     @Test void templateMaterialSurvivesOlderClientsAndCanBeClearedExplicitly() {
         String id = UUID.randomUUID().toString();
         var original = value(0, "A12", upload()).variants().getFirst();

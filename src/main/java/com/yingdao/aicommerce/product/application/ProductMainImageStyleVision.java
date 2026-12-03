@@ -85,6 +85,7 @@ public class ProductMainImageStyleVision {
             case "POSTER_MODEL_RATE_LIMITED" -> "视觉模型请求受限，请稍后重试";
             case "POSTER_MODEL_AUTH" -> "视觉模型认证失败，请检查模型配置";
             case "POSTER_OUTPUT_INCOMPLETE", "POSTER_OUTPUT_EMPTY" -> "Pi Agent 未返回完整分析结果，请重试";
+            case "PRINT_SIDES_INVALID" -> "印花面向识别结果无效，请重试";
             case "PRODUCT_MAIN_IMAGE_STYLE_INVALID" -> "Pi Agent 未能完整识别产品主体或海报版式，请检查参考图后重试";
             default -> "Pi Agent 视觉模型连接失败或响应中断，请检查模型配置后重试";
         };

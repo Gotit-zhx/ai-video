@@ -1160,3 +1160,29 @@ test('新增版型 independently copies the selected master and color charts, in
   assert.deepEqual(reopened.writes[0].variants.slice(2).map(style => style.styleMasterSizes),[[],[]]);
   assert.deepEqual(reopened.writes[0].masterSizes,template.masterSizes);
 });
+
+test('a style accepts a second image, can clear its back, and always keeps its original front', async t => {
+  const store = {template:storedTemplate()};
+  store.template.variants[0].image = '/images/front';
+  const page = await workspace(t, store), win = page.document.defaultView;
+  const file = new win.File(['back'], 'back.png', {type: 'image/png'});
+  const input = page.get('#ct-back-input');
+  Object.defineProperty(input, 'files', {value:[file]});
+  input.dispatchEvent(new win.Event('change'));
+  await new Promise(setImmediate);
+  assert.match(page.get('#ct-back-image').src, /images\/second$/);
+  assert.match(page.get('#ct-product-image').src, /images\/front$/);
+  page.get('#ct-save').click();
+  await new Promise(setImmediate);
+  assert.equal(page.writes[0].variants[0].backImageId, 'second-image');
+  assert.equal(page.writes[0].variants[0].imageId, 'image');
+  Object.assign(store.template.variants[0], {image:'/images/front',backImage:'/images/second',backFilename:'back.png'});
+  const reopened = await workspace(t, store);
+  assert.equal(reopened.get('#ct-back-filename').textContent, 'back.png');
+  reopened.get('#ct-remove-back').click();
+  reopened.get('#ct-save').click();
+  await new Promise(setImmediate);
+  assert.equal(reopened.get('#ct-back-image').hidden, true);
+  assert.equal(reopened.writes[0].variants[0].backImageId, '');
+  assert.equal(reopened.writes[0].variants[0].imageId, 'image');
+});

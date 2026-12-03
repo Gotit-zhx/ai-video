@@ -23,7 +23,7 @@ public final class CommerceMockupComposer {
   }finally{g.dispose();}
   try(var bytes=new ByteArrayOutputStream()){ImageIO.write(output,"png",bytes);return bytes.toByteArray();}catch(IOException e){throw new IllegalStateException("套版参考图编码失败",e);}
  }
- private static void contain(Graphics2D g,BufferedImage image,int x,int y,int w,int h){double scale=Math.min((double)w/image.getWidth(),(double)h/image.getHeight());int width=Math.max(1,(int)Math.round(image.getWidth()*scale)),height=Math.max(1,(int)Math.round(image.getHeight()*scale));g.drawImage(image,x+(w-width)/2,y+(h-height)/2,width,height,null);}
+ static void contain(Graphics2D g,BufferedImage image,int x,int y,int w,int h){double scale=Math.min((double)w/image.getWidth(),(double)h/image.getHeight());int width=Math.max(1,(int)Math.round(image.getWidth()*scale)),height=Math.max(1,(int)Math.round(image.getHeight()*scale));g.drawImage(image,x+(w-width)/2,y+(h-height)/2,width,height,null);}
  static BufferedImage decode(byte[] bytes){
   if(bytes==null||bytes.length>8*1024*1024)throw new IllegalArgumentException("参考图大小无效");
   try(var in=ImageIO.createImageInputStream(new ByteArrayInputStream(bytes))){var readers=ImageIO.getImageReaders(in);if(!readers.hasNext())throw new IllegalArgumentException("套版参考图须为可解码的PNG或JPEG");var reader=readers.next();try{reader.setInput(in);int w=reader.getWidth(0),h=reader.getHeight(0);if(w<1||h<1||w>8192||h>8192||(long)w*h>25000000)throw new IllegalArgumentException("参考图像素过大");return reader.read(0);}finally{reader.dispose();}}catch(IOException e){throw new IllegalArgumentException("参考图无法解码",e);}

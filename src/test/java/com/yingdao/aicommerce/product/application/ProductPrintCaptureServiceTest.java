@@ -30,8 +30,9 @@ class ProductPrintCaptureServiceTest {
     private final CommerceImageArchive archive = mock(CommerceImageArchive.class);
     private final MarketplaceImageDownloader downloader = mock(MarketplaceImageDownloader.class);
     private final CommerceSampleService samples = mock(CommerceSampleService.class);
+    private final ProductMainImageStyleVision vision = mock(ProductMainImageStyleVision.class);
     private final ProductPrintCaptureService service = new ProductPrintCaptureService(
-            captures, new SafeProductImageUrl(), sourceArchives, archive, downloader, samples);
+            captures, new SafeProductImageUrl(), sourceArchives, archive, downloader, samples, vision);
 
     @Test
     void lookupExposesOnlyUsableOriginalsAndSkipsSizeCharts() {
@@ -131,6 +132,30 @@ class ProductPrintCaptureServiceTest {
                 () -> actual.extractCapturePrint("request-id", "capture-a", "another-image",
                         () -> fail("The same key is bound to the original image"), editor)).getStatus());
         verifyNoInteractions(archive, downloader);
+    }
+
+    @Test
+    void recognizesBothPrintsFromTheSelectedPhotoOnly() {
+        var capture = new ProductCapture("org-a", "u", "key", "hash", "SHOPEE",
+                "https://shopee.ph/product/105/209", "105", "209", "T恤", null, null, null, null, null, null, "{}", "{}");
+        var photo = image(capture, "https://images.example.com/front-back.jpg", "MAIN");
+        var source = new ProductCaptureService.PrintSource(capture, List.of(photo));
+        var ref = new CommerceDesignImageGateway.Reference("image/jpeg", "AA==");
+        when(captures.getPrintSource(capture.getId(), editor)).thenReturn(source);
+        when(sourceArchives.find(capture.getId(), photo.getId(), capture.getVersion(), editor)).thenReturn("owned");
+        when(archive.read("org-a", "owned")).thenReturn(ref);
+        when(vision.analyze("org-a", "GARMENT_PRINT_SIDES_V1", List.of(ref), Map.of())).thenReturn(
+                Map.of("prints", List.of(Map.of("side","FRONT","description","左胸小花"),Map.of("side","BACK","description","数字28"))),
+                Map.of("prints",List.of()), Map.of("prints", List.of(Map.of("side","BAD","description","文字"))));
+        assertEquals(HttpStatus.BAD_REQUEST, assertThrows(BusinessException.class,
+                () -> service.analyzePrintSides(capture.getId(),photo.getId(),false,editor)).getStatus());
+        verifyNoInteractions(vision, archive);
+        var result = service.analyzePrintSides(capture.getId(),photo.getId(),true,editor);
+        assertEquals(List.of("FRONT","BACK"),result.prints().stream().map(ProductPrintCaptureService.VisiblePrint::side).toList());
+        assertEquals(List.of(),service.analyzePrintSides(capture.getId(),photo.getId(),true,editor).prints());
+        assertEquals(HttpStatus.BAD_GATEWAY,assertThrows(BusinessException.class,
+                () -> service.analyzePrintSides(capture.getId(),photo.getId(),true,editor)).getStatus());
+        verifyNoInteractions(downloader,samples);
     }
 
     private static PlatformPrincipal principal(String permission) {

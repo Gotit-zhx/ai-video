@@ -26,16 +26,18 @@ public class ProductPrintCaptureService {
     private final CommerceImageArchive archive;
     private final MarketplaceImageDownloader downloader;
     private final CommerceSampleService samples;
+    private final ProductMainImageStyleVision vision;
 
     public ProductPrintCaptureService(ProductCaptureService captures, SafeProductImageUrl imageUrls,
                                       CommerceCaptureSourceArchiveService sourceArchives, CommerceImageArchive archive,
-                                      MarketplaceImageDownloader downloader, CommerceSampleService samples) {
+                                      MarketplaceImageDownloader downloader, CommerceSampleService samples, ProductMainImageStyleVision vision) {
         this.captures = captures;
         this.imageUrls = imageUrls;
         this.sourceArchives = sourceArchives;
         this.archive = archive;
         this.downloader = downloader;
         this.samples = samples;
+        this.vision = vision;
     }
 
     public Lookup lookup(String url, PlatformPrincipal user) {
@@ -93,30 +95,63 @@ public class ProductPrintCaptureService {
         return archive.read(user.organizationId(), image.get().getOriginalUrl().substring(CommercePublicationDrafts.PREFIX.length()));
     }
 
+    public record VisiblePrint(String side, String description) {}
+    public record PrintSides(String imageId, List<VisiblePrint> prints) {}
+
+    public PrintSides analyzePrintSides(String captureId, String imageId, boolean confirmed, PlatformPrincipal user) {
+        requireEdit(user);
+        if (!confirmed) throw new BusinessException(HttpStatus.BAD_REQUEST, "请确认本次印花面向识别");
+        var source = captures.getPrintSource(captureId, user);
+        var image = requireImage(source, imageId);
+        var result = vision.analyze(user.organizationId(), "GARMENT_PRINT_SIDES_V1",
+                List.of(readSource(source, image, user)), java.util.Map.of());
+        if (!(result.get("prints") instanceof List<?> entries))
+            throw new BusinessException(HttpStatus.BAD_GATEWAY, "印花面向识别结果不完整，请重试");
+        var prints = new java.util.ArrayList<VisiblePrint>();
+        var sides = new java.util.HashSet<String>();
+        for (Object entry : entries) {
+            if (!(entry instanceof java.util.Map<?, ?> print) || !(print.get("side") instanceof String side)
+                    || !List.of("FRONT", "BACK", "UNKNOWN").contains(side) || !sides.add(side)
+                    || !(print.get("description") instanceof String description) || description.isBlank() || description.length() > 300)
+                throw new BusinessException(HttpStatus.BAD_GATEWAY, "印花面向识别结果无效，请重试");
+            prints.add(new VisiblePrint(side, description));
+        }
+        return new PrintSides(image.id(), List.copyOf(prints));
+    }
+
     public CommerceSampleService.View extract(String captureId, String imageId, boolean confirmed, String key,
                                                PlatformPrincipal user) {
+        return extract(captureId, imageId, confirmed, key, null, user);
+    }
+
+    public CommerceSampleService.View extract(String captureId, String imageId, boolean confirmed, String key,
+                                               String sourceSide, PlatformPrincipal user) {
         requireEdit(user);
-        if (!confirmed) {
-            throw new BusinessException(HttpStatus.BAD_REQUEST, "请确认本次印花提取会调用图片模型");
-        }
+        if (!confirmed) throw new BusinessException(HttpStatus.BAD_REQUEST, "请确认本次印花提取会调用图片模型");
         var source = captures.getPrintSource(captureId, user);
-        var image = source.images().stream().filter(candidate -> candidate.getId().equals(imageId))
+        var image = requireImage(source, imageId);
+        return samples.extractCapturePrint(key, captureId, image.id(), sourceSide,
+                () -> Base64.getDecoder().decode(readSource(source, image, user).dataBase64()), user);
+    }
+
+    private Image requireImage(ProductCaptureService.PrintSource source, String imageId) {
+        return source.images().stream().filter(candidate -> candidate.getId().equals(imageId))
                 .map(candidate -> displayImage(source, candidate)).filter(Objects::nonNull).findFirst()
                 .orElseThrow(() -> new BusinessException(HttpStatus.NOT_FOUND, "找不到所选商品图片"));
-        return samples.extractCapturePrint(key, captureId, image.id(), () -> {
-            if (uploaded(source)) {
-                return Base64.getDecoder().decode(uploadedImage(captureId, imageId, user).dataBase64());
-            }
-            String archived = sourceArchives.find(captureId, image.id(), source.capture().getVersion(), user);
-            if (archived != null) {
-                return Base64.getDecoder().decode(archive.read(user.organizationId(), archived).dataBase64());
-            }
-            try {
-                return downloader.download(image.url()).bytes();
-            } catch (MarketplaceApiException unavailable) {
-                throw new BusinessException(HttpStatus.BAD_GATEWAY, "商品原图读取失败，请更换商品图片后重试");
-            }
-        }, user);
+    }
+
+    private CommerceDesignImageGateway.Reference readSource(ProductCaptureService.PrintSource source, Image image,
+                                                              PlatformPrincipal user) {
+        String captureId = source.capture().getId();
+        if (uploaded(source)) return uploadedImage(captureId, image.id(), user);
+        String archived = sourceArchives.find(captureId, image.id(), source.capture().getVersion(), user);
+        if (archived != null) return archive.read(user.organizationId(), archived);
+        try {
+            var binary = downloader.download(image.url());
+            return new CommerceDesignImageGateway.Reference(binary.contentType(), Base64.getEncoder().encodeToString(binary.bytes()));
+        } catch (MarketplaceApiException unavailable) {
+            throw new BusinessException(HttpStatus.BAD_GATEWAY, "商品原图读取失败，请更换商品图片后重试");
+        }
     }
 
     public List<CommerceSampleService.CaptureResult> results(String captureId, PlatformPrincipal user) {

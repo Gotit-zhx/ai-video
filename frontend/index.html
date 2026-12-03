@@ -91,8 +91,8 @@
   <link rel="stylesheet" href="/commerce-artwork-library.css?v=artwork-library-20260916-1">
   <link rel="stylesheet" href="/commerce-motion.css?v=workbench-layout-20260921">
   <link rel="stylesheet" href="/product-bulk-history.css?v=20261123-print-task-list-1">
-  <link rel="stylesheet" href="/product-print-capture.css?v=20261202-multistyle">
-  <link rel="stylesheet" href="/product-capture-templates.css?v=20261203-style-chart-copy">
+  <link rel="stylesheet" href="/product-print-capture.css?v=20261203-print-sides">
+  <link rel="stylesheet" href="/product-capture-templates.css?v=20261203-print-sides">
   <link rel="stylesheet" href="/product-main-image-styles.css?v=20261203-delete-image">
   <link rel="stylesheet" href="/knowledge-workspace.css?v=20260923-3">
     <link rel="stylesheet" href="/finance-workspace.css?v=20261123-direct-entry-1">
@@ -999,7 +999,8 @@
                 <section class="pc-section" aria-labelledby="pc-print-heading" id="pc-print-section" hidden>
                   <h2 id="pc-print-heading">提取印花</h2>
                   <div id="pc-extract-action">
-                    <label class="pc-consent"><input id="pc-confirm-model" type="checkbox"> 确认按张计费。GPT Image 2.6 拒绝时会改用 Banana 一次。</label>
+                    <label class="pc-consent"><input id="pc-confirm-model" type="checkbox"> 确认调用 AI 识别印花所在面，按所选印花面提取并计费。GPT Image 2.6 拒绝时会改用 Banana 一次。</label>
+                    <div id="pc-analysis-choices" class="pc-analysis-choices" hidden></div>
                     <button class="primary-button" id="pc-extract" type="button" disabled>提取印花</button>
                   </div>
                   <p id="pc-extract-status" class="pc-status" role="status" hidden></p>
@@ -1031,6 +1032,10 @@
                   <fieldset id="pc-variant-choices"><legend>上架版型</legend><div></div></fieldset>
                   <label for="pc-preview-variant">排版预览</label>
                   <select id="pc-preview-variant"></select>
+                </div>
+                <div id="pc-side-controls" hidden>
+                  <label for="pc-edit-side">排版面</label><select id="pc-edit-side"><option value="FRONT">正面</option><option value="BACK">背面</option></select>
+                  <label for="pc-side-print">本面印花</label><select id="pc-side-print"></select>
                 </div>
                 <p id="pc-template-state" class="pc-status" role="status" hidden></p>
                 <a href="#product-capture-templates" id="pc-template-link" hidden>前往采集模板</a>
@@ -1098,7 +1103,15 @@
 <div class="ct-style-navigation"><label>当前版型<select id="ct-select-style"></select></label><div><button type="button" id="ct-copy-style" class="ct-style-action ct-primary" title="沿用当前版型的全局尺码、颜色和各颜色尺码"><span data-icon="plus"></span>新增版型</button><button type="button" id="ct-remove-style" class="ct-text-button">移除版型</button></div></div>
 <p id="ct-style-error" class="ct-color-error" role="status" hidden></p>
 
-<div class="ct-variant-editor"><section class="ct-image-section"><div class="ct-field-heading"><h3>款式图片</h3><span>1 张</span></div><div id="ct-dropzone" class="ct-image-preview"><img id="ct-product-image" alt="当前商品款式预览" hidden><div id="ct-image-empty" class="ct-image-empty"><span data-icon="upload"></span><strong>上传款式图片</strong><span>支持拖拽上传</span><button id="ct-choose-image">选择图片</button></div><span id="ct-sample-tag" class="ct-sample-tag" hidden>示例版式</span><button id="ct-replace-image" class="ct-replace-button" hidden><span data-icon="upload"></span>更换图片</button></div><div class="ct-image-caption"><span id="ct-image-filename"></span><span>PNG / JPG / WebP · 最大 8 MiB</span></div><p class="ct-image-hint" id="ct-image-hint" hidden></p></section>
+<div class="ct-variant-editor"><section class="ct-image-section">
+  <div class="ct-field-heading"><h3>款式图片</h3></div>
+  <h4>正面</h4>
+  <div id="ct-dropzone" class="ct-image-preview"><img id="ct-product-image" alt="款式正面" hidden><div id="ct-image-empty" class="ct-image-empty"><span data-icon="upload"></span><button id="ct-choose-image">上传正面图</button></div><span id="ct-sample-tag" class="ct-sample-tag" hidden>示例版式</span><button id="ct-replace-image" class="ct-replace-button" hidden><span data-icon="upload"></span>更换正面图</button></div>
+  <div class="ct-image-caption"><span id="ct-image-filename"></span><span>PNG / JPG / WebP · 最大 8 MiB</span></div><p class="ct-image-hint" id="ct-image-hint" hidden></p>
+  <div class="ct-field-heading"><h4>背面 <span class="ct-optional">选填</span></h4><button id="ct-remove-back" type="button" class="ct-text-button" hidden>移除背面图</button></div>
+  <div id="ct-back-dropzone" class="ct-image-preview ct-back-preview"><img id="ct-back-image" alt="款式背面" hidden><div id="ct-back-empty" class="ct-image-empty"><span data-icon="upload"></span><button id="ct-choose-back">上传背面图</button></div><button id="ct-replace-back" class="ct-replace-button" hidden><span data-icon="upload"></span>更换背面图</button></div>
+  <div id="ct-back-filename" class="ct-image-caption"></div>
+</section>
 <section class="ct-color-section"><div class="ct-style-fields"><label>款式名称<input id="ct-variant-name" maxlength="40" placeholder="例如：圆领短袖"></label><label>款式编码<input id="ct-style-code" maxlength="3" placeholder="例如：A01" autocomplete="off" spellcheck="false"></label></div><div class="ct-field-heading ct-color-heading">
   <h3>对应颜色 <span id="ct-color-count"></span></h3>
   <div class="ct-color-actions">
@@ -1128,6 +1141,7 @@
 <section id="ct-main-style-host" class="ct-settings-section" aria-label="主图风格模板"></section>
 <section id="ct-listing-host" class="ct-settings-section listing-template-dialog" aria-labelledby="listing-template-title"></section>
 </section></div>
+<input id="ct-back-input" type="file" accept="image/png,image/jpeg,image/webp" hidden>
 <input id="ct-image-input" type="file" accept="image/png,image/jpeg,image/webp" hidden>
 </section>
 
@@ -2277,8 +2291,8 @@
   <script src="/incremental-charts.js?v=20261021-1" defer></script>
   <script src="/video-direct-downloads.js?v=20261102-direct-download-1" defer></script>
   <script src="/app.js?v=20261202-multistyle-auto-category" defer></script>
-  <script src="/product-print-capture.js?v=20261202-multistyle" defer></script>
-  <script src="/product-capture-templates.js?v=20261203-style-chart-copy-auto-category" defer></script>
+  <script src="/product-print-capture.js?v=20261203-print-sides" defer></script>
+  <script src="/product-capture-templates.js?v=20261203-print-sides" defer></script>
   <script src="/product-main-image-styles.js?v=20261203-delete-image" defer></script>
   <script src="/hr-desktop-bridge.js?v=20261019-94383ea9f5cb" defer></script>
   <script src="/hr-onboarding.js?v=20261021-incremental-1" defer></script>

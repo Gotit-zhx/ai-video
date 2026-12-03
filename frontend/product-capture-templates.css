@@ -232,3 +232,6 @@
 #ct-main-style-host .main-style-empty {padding:16px 0;align-items:flex-start}
 #ct-main-style-host #main-style-copy {margin-top:12px}
 #ct-main-style-host #main-style-copy-source {max-width:100%}
+
+.ct-image-section h4 { margin: .75rem 0 .4rem; }
+#capture-template-workspace .ct-back-preview:has(img[hidden]) { height: 7rem; }

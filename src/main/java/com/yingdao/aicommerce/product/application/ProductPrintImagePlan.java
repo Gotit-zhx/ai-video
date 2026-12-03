@@ -24,6 +24,7 @@ import java.util.regex.Pattern;
 record ProductPrintImagePlan(String name, List<Slot> slots) {
     static final String SNAPSHOT = "printImagePlan";
     static final String BLANK_BACK_PREFIX = "PRINT_BACK_";
+    static final String PAIRED_COLOR = "PRINT_COLOR_PAIR";
     static final String MOCKUP = "PRINT_COMPOSITION_1";
     static final String POSTER_PREFIX = "PRINT_";
     private static final Pattern STANDARD_SIZE = Pattern.compile(
@@ -76,10 +77,18 @@ record ProductPrintImagePlan(String name, List<Slot> slots) {
     static ProductPrintImagePlan create(ProductCaptureService.CaptureDetail detail, Map<String, Object> template,
                                         ProductCaptureTemplateService.VariantView style, String styleOverride, ObjectMapper json,
                                         java.util.function.Supplier<String> blankGarmentSource) {
+        var sides = ProductPrintProductionService.PrintSideLayout.read(detail.capture(), json);
+        var primarySide = sides.isEmpty() ? null : sides.getFirst();
+        boolean printedBack = primarySide != null && primarySide.backResultId() != null;
         var slots = new ArrayList<Slot>();
         String name = "GPT Image 2.6 合成";
         if (template.isEmpty()) {
-            slots.add(new Slot("商品主图", List.of(), ProductMainImageStyleService.PRINT_COMPOSITION_PROMPT, MOCKUP, null));
+            if (printedBack) {
+                slots.add(new Slot("商品主图", List.of(), "", "ORIGINAL",
+                        primarySide.pairedStorageKey(), primarySide.pairedStorageKey()));
+            } else {
+                slots.add(new Slot("商品主图", List.of(), ProductMainImageStyleService.PRINT_COMPOSITION_PROMPT, MOCKUP, null));
+            }
         } else {
             name = Objects.toString(template.get("name"), "") + " · GPT Image 2.6";
             var images = json.convertValue(template.get("images"), new TypeReference<List<Map<String, Object>>>() {});
@@ -93,7 +102,17 @@ record ProductPrintImagePlan(String name, List<Slot> slots) {
                 String reference = (String) image.get("storageKey");
                 if (ProductMainImageStylePolicy.preservesOriginal(analysis)) {
                     slots.add(new Slot(label, List.of(), "", "ORIGINAL", reference));
-                } else if (ProductMainImageStylePolicy.blankBackOnly(analysis)) {
+                } else if (printedBack) {
+                    var face = ProductMainImageStylePolicy.posterFace(analysis);
+                    String product = switch (face) {
+                        case FRONT -> primarySide.frontStorageKey();
+                        case BACK -> primarySide.backStorageKey();
+                        case MIXED -> primarySide.pairedStorageKey();
+                    };
+                    slots.add(new Slot(label, List.of(), ProductMainImageStylePolicy.sidePosterPrompt(
+                            analysis, face, primarySide.frontResultId() != null), POSTER_PREFIX + size, reference, product));
+                } else if (ProductMainImageStylePolicy.blankBackOnly(analysis)
+                        || primarySide != null && ProductMainImageStylePolicy.posterFace(analysis) == ProductMainImageStylePolicy.Face.BACK) {
                     if (blankKey == null) blankKey = blankGarmentSource.get();
                     if (blankKey == null || blankKey.isBlank()) throw bad("制作纯色背面图需要所选版型的款式底图，请重新确认套版");
                     slots.add(new Slot(label, List.of(), ProductMainImageStylePolicy.blankBackPrompt(analysis),
@@ -109,7 +128,7 @@ record ProductPrintImagePlan(String name, List<Slot> slots) {
         var capture = detail.capture();
         var compositions = ProductPrintProductionService.PrintComposition.read(capture, json);
         if (!compositions.isEmpty()) {
-            appendMultiStyleSlots(slots, detail, compositions, json);
+            appendMultiStyleSlots(slots, detail, compositions, sides, json);
             return new ProductPrintImagePlan(name, List.copyOf(slots));
         }
         var suffixes = ProductPrintSkuSuffixes.read(capture, json, ProductPrintProductionService.skuSuffix(capture, json));
@@ -159,13 +178,42 @@ record ProductPrintImagePlan(String name, List<Slot> slots) {
                 slots.add(colorSlot(color.name(), color.name(), Objects.toString(color.hex(), ""), matches));
             }
         }
+        if (printedBack) slots.replaceAll(slot -> slot.variants().isEmpty() ? slot : pairedColor(slot, primarySide));
         return new ProductPrintImagePlan(name, List.copyOf(slots));
     }
 
+    private static Slot pairedColor(Slot color, ProductPrintProductionService.PrintSideLayout side) {
+        return new Slot(color.label(), color.variants(), color.prompt(), PAIRED_COLOR,
+                side.backStorageKey(), side.frontStorageKey());
+    }
+
+    /** Face jobs have durable IDs but the marketplace and the UI see one color image. */
+    record ColorPair(int output, int front, int back) {}
+    record Work(List<Slot> slots, List<ColorPair> pairs) {}
+
+    Work work() {
+        var all = new ArrayList<>(slots);
+        var pairs = new ArrayList<ColorPair>();
+        for (int i = 0; i < slots.size(); i++) {
+            var output = slots.get(i);
+            if (!PAIRED_COLOR.equals(output.size())) continue;
+            pairs.add(new ColorPair(i, all.size(), all.size() + 1));
+            all.add(colorFace(output, "正面", output.sourceKey()));
+            all.add(colorFace(output, "背面", output.referenceKey()));
+        }
+        return new Work(all, pairs);
+    }
+
+    private static Slot colorFace(Slot color, String side, String source) {
+        String prompt = "只展示参考图中的" + side + "。已有印花完全保留；原本素色的区域保持素色。\n" + color.prompt();
+        return new Slot(color.label() + " · " + side, List.of(), prompt, MOCKUP, null, source);
+    }
+
     private static void appendMultiStyleSlots(List<Slot> slots, ProductCaptureService.CaptureDetail detail,
-            List<ProductPrintProductionService.PrintComposition> compositions, ObjectMapper json) {
+            List<ProductPrintProductionService.PrintComposition> compositions,
+            List<ProductPrintProductionService.PrintSideLayout> sides, ObjectMapper json) {
         // A size chart or other preserved reference cannot serve as the first garment's cover.
-        if (slots.stream().allMatch(Slot::original)) {
+        if (slots.stream().allMatch(Slot::original) && slots.stream().noneMatch(slot -> compositions.getFirst().storageKey().equals(slot.sourceKey()))) {
             var cover = compositions.getFirst();
             slots.addFirst(new Slot(cover.style().name(), List.of(), "", "ORIGINAL", cover.storageKey(), cover.storageKey()));
         }
@@ -189,7 +237,9 @@ record ProductPrintImagePlan(String name, List<Slot> slots) {
                 var variants = byOption.remove(option);
                 if (variants == null || variants.isEmpty()) throw bad("套版商品缺少版型颜色规格，请重新制作");
                 var tile = colorSlot(option, color.name(), color.hex(), List.copyOf(variants));
-                slots.add(new Slot(option, tile.variants(), tile.prompt(), tile.size(), null, composition.storageKey()));
+                var side = sides.stream().filter(item -> item.variantId().equals(composition.style().id())).findFirst().orElse(null);
+                var colorImage = new Slot(option, tile.variants(), tile.prompt(), tile.size(), null, composition.storageKey());
+                slots.add(side != null && side.backResultId() != null ? pairedColor(colorImage, side) : colorImage);
             }
         }
         if (!byOption.isEmpty()) throw bad("销售规格与已确认的版型不一致，请重新制作");

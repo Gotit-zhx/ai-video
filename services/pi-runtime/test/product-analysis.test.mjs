@@ -7,7 +7,7 @@ import {
   GARMENT_TOPOLOGY_VALIDATION_PROMPT
 } from '../src/garment-topology-validation.js';
 import { requestChatCompletion } from '../src/chat-completion-transport.js';
-import { POSTER_STYLE, POSTER_REVIEW } from '../src/product-main-image-style.js';
+import { POSTER_STYLE, POSTER_REVIEW, PRINT_SIDES } from '../src/product-main-image-style.js';
 
 const source = readFileSync(new URL('../src/server.js', import.meta.url), 'utf8');
 function section(start, end) {
@@ -23,6 +23,7 @@ function harness(ok = true) {
     GARMENT_TOPOLOGY_VALIDATION_PROMPT,
     POSTER_STYLE,
     POSTER_REVIEW,
+    PRINT_SIDES,
     requestPosterAgent: async () => {},
     runPosterAnalysis: async (...args) => {
       posterCalls.push(args);
@@ -54,7 +55,7 @@ const input = type => ({
 });
 
 test('poster extraction and review dispatch to their dedicated analyzer', async () => {
-  for (const type of [POSTER_STYLE, POSTER_REVIEW]) {
+  for (const type of [POSTER_STYLE, POSTER_REVIEW, PRINT_SIDES]) {
     const h = harness();
     const body = input(type);
     assert.deepEqual(await h.context.runProductFunctionAnalysis(body), { poster: true });

@@ -25,7 +25,11 @@ public class CommerceSampleService {
  private static final String TRANSPARENCY_FAILURE="独立印花未通过原生透明 PNG 检查；原始生成结果已归档保留，同一请求只重新校验已有结果，不会再次调用生图模型";
  private static final String BANANA_TRANSPARENCY_FAILURE="Banana 成图无法可靠去底，已保留原图";
  public record Request(String product,int variant,boolean confirmed,String parentId,String assetKind){public Request(String product,int variant,boolean confirmed,String parentId){this(product,variant,confirmed,parentId,"PRODUCT_IMAGE");}}
- public record View(String id,String product,int variant,String status,String model,String imageUrl,String parentId,String assetKind){
+ public record View(String id,String product,int variant,String status,String model,String imageUrl,String parentId,String assetKind,String sourceSide){
+  public View(String id,String product,int variant,String status,String model,String imageUrl,String parentId,String assetKind){
+   this(id,product,variant,status,model,imageUrl,parentId,assetKind,null);
+  }
+  View withSourceSide(String side){return new View(id,product,variant,status,model,imageUrl,parentId,assetKind,side);}
   @com.fasterxml.jackson.annotation.JsonProperty("message") public String message(){return TRANSPARENCY_REJECTED.equals(status)?transparencyFailure(model):"REJECTED".equals(status)?"生图请求已明确停止，请查看返回的停止原因":null;}
  }
  private final JdbcTemplate db;private final ModelConfigService models;private final CommerceDesignImageGateway gateway;
@@ -63,7 +67,14 @@ public class CommerceSampleService {
 
  View extractCapturePrint(String requestKey, String captureId, String imageId, Supplier<byte[]> readImage,
                           PlatformPrincipal user) {
+  return extractCapturePrint(requestKey,captureId,imageId,null,readImage,user);
+ }
+
+ View extractCapturePrint(String requestKey, String captureId, String imageId, String side,
+                          Supplier<byte[]> readImage, PlatformPrincipal user) {
   access(user);
+  if (side != null && !Set.of("FRONT","BACK","UNKNOWN").contains(side))
+   throw error(HttpStatus.BAD_REQUEST,"请选择有效的印花面向");
   if(requestKey==null||!requestKey.matches("[A-Za-z0-9_-]{8,80}"))
    throw error(HttpStatus.BAD_REQUEST,"请提供有效的印花提取请求编号");
   String keyHash=CommerceImageArchive.sha(requestKey.getBytes(StandardCharsets.UTF_8));
@@ -84,17 +95,18 @@ public class CommerceSampleService {
    }
    db.update("""
      INSERT IGNORE INTO commerce_sample_previews
-        (id,organization_id,created_by,request_key,product,variant_index,status,model_id,prompt,storage_key,asset_kind,created_at,updated_at)
-     VALUES (?,?,?,?, 'UPLOADED',0,'READY','UPLOAD',?,?,'PRODUCT_IMAGE',NOW(6),NOW(6))
-     """, UUID.randomUUID().toString(), user.organizationId(), user.userId(), sourceKey, binding, stored.storageKey());
+        (id,organization_id,created_by,request_key,product,variant_index,status,model_id,prompt,storage_key,result_json,asset_kind,created_at,updated_at)
+     VALUES (?,?,?,?, 'UPLOADED',0,'READY','UPLOAD',?,?,?,'PRODUCT_IMAGE',NOW(6),NOW(6))
+     """, UUID.randomUUID().toString(), user.organizationId(), user.userId(), sourceKey, binding, stored.storageKey(),
+          side == null ? null : json.writeValueAsString(Map.of("sourceSide",side)));
    sources=db.queryForList(sourceQuery,params);
   }
   if(sources.isEmpty())throw error(HttpStatus.CONFLICT,"来源图片未归档，请重试");
   var source=sources.getFirst();
-  if(!binding.equals(source.get("prompt")) || !"READY".equals(source.get("status"))
+  if(!Objects.equals(side,sourceSide(source)) || !binding.equals(source.get("prompt")) || !"READY".equals(source.get("status"))
           || !"UPLOADED".equals(source.get("product")) || !"PRODUCT_IMAGE".equals(source.get("asset_kind")))
-   throw error(HttpStatus.CONFLICT,"同一请求编号不能更换来源图片");
-  return generate(new Request("UPLOADED",0,true,(String)source.get("id"),"PRINT_EXTRACT"),extractKey,user,true);
+   throw error(HttpStatus.CONFLICT,"同一请求编号不能更换来源图片或印花面向");
+  return generate(new Request("UPLOADED",0,true,(String)source.get("id"),"PRINT_EXTRACT"),extractKey,user,true).withSourceSide(side);
  }
 
  public View generate(Request request,String key,PlatformPrincipal u){
@@ -117,6 +129,7 @@ public class CommerceSampleService {
     return collectView((String)saved.get("id"), u, capturePrint);
    }
   }
+  String captureSide = null;
   List<CommerceDesignImageGateway.Reference> references=List.of();
   if("MOCKUP_CANDIDATE".equals(kind)){
    if(request.parentId()==null||request.variant()!=0)throw error(HttpStatus.BAD_REQUEST,"套版必须选择已保存参考图，且不能同时裂变配色");
@@ -141,7 +154,8 @@ public class CommerceSampleService {
    if(!"READY".equals(parent.get("status"))||!expected.equals(parent.get("asset_kind"))||!request.product().equals(parent.get("product")))throw error(HttpStatus.CONFLICT,"来源素材类型或商品类型不匹配，必须先提取再裂变印花");
    if(kind.equals("BLANK_PRODUCT")&&request.variant()!=0)throw error(HttpStatus.BAD_REQUEST,"去除印花仅使用基础版本，不允许同时改变配色或构图");
    references=List.of(image(request.parentId(),u));
-   prompt=capturePrint ? CAPTURE_PRINT_PROMPT : kind.equals("BLANK_PRODUCT") ? blankPrompt() : printPrompt(kind,request.variant());
+   if (capturePrint) captureSide = sourceSide(parent);
+   prompt=capturePrint ? capturePrintPrompt(captureSide,false) : kind.equals("BLANK_PRODUCT") ? blankPrompt() : printPrompt(kind,request.variant());
    if("UPLOADED".equals(request.product())&&"BLANK_PRODUCT".equals(kind))prompt="以参考照片中的同一商品生成去印花后的纯色商品底图。清除原装饰印花，保持原有颜色、款式、缝线、材质和可见面向。让商品像隐形人台自然撑起一样呈现体积、合理衣身空间、自然褶皱与真实光影，不是平铺或压扁；不得改变袖长、领口或剪裁，不添加人、手、人台本体、新印花或文字。只输出原照片对应的一个面，不拼接多视图。";
   }else if(request.variant()>0){
    if(request.parentId()==null)throw error(HttpStatus.BAD_REQUEST,"请先选择一张基础示例作为裂变原图");
@@ -173,7 +187,7 @@ public class CommerceSampleService {
     saveRefusal(id,u,attemptModel,failure);
     if (capturePrint && eligibleForBanana(failure.failureKind(), failure.providerStatus())) {
      var banana = models.capturePrintBananaConnection(u.organizationId());
-     if (banana.isPresent()) return submitCaptureBanana(id,u,banana.get(),references);
+     if (banana.isPresent()) return submitCaptureBanana(id,u,banana.get(),references,captureSide);
     }
     throw error(HttpStatus.CONFLICT,failure.getMessage()+"；同一请求不会自动重试生图");
    }
@@ -192,18 +206,20 @@ public class CommerceSampleService {
    throw error(HttpStatus.CONFLICT, "原请求未收到 GPT Image 2.6 的明确内容拒绝");
   var banana = models.capturePrintBananaConnection(user.organizationId()).orElseThrow(() ->
     error(HttpStatus.CONFLICT, "当前企业未启用可用的 Nano Banana 2.1"));
-  return submitCaptureBanana(id,user,banana,List.of(image((String)saved.get("parent_id"),user)));
+  String parentId = (String)saved.get("parent_id");
+  return submitCaptureBanana(id,user,banana,List.of(image(parentId,user)),sourceSide(row(parentId,user)));
  }
 
  private View submitCaptureBanana(String id, PlatformPrincipal user, ModelConfigService.RuntimeModelConnection model,
-                                 List<CommerceDesignImageGateway.Reference> references) {
+                                 List<CommerceDesignImageGateway.Reference> references, String sourceSide) {
+  String prompt = capturePrintPrompt(sourceSide,true);
   int claimed = db.update("""
     UPDATE commerce_sample_previews SET status='SUBMITTING',model_id=?,prompt=?,updated_at=NOW(6)
     WHERE id=? AND organization_id=? AND created_by=? AND status='REJECTED' AND model_id=?
-    """,model.modelId(),BANANA_PRINT_PROMPT,id,user.organizationId(),user.userId(),ModelConfigService.CAPTURE_PRINT_MODEL_ID);
+    """,model.modelId(),prompt,id,user.organizationId(),user.userId(),ModelConfigService.CAPTURE_PRINT_MODEL_ID);
   if (claimed == 1) {
    try {
-    saveResponse(id,user,model.modelId(),gateway.generateCapturePrintWithBanana(BANANA_PRINT_PROMPT,bananaAttempt(id),model,references));
+    saveResponse(id,user,model.modelId(),gateway.generateCapturePrintWithBanana(prompt,bananaAttempt(id),model,references));
    } catch (CommerceImageRejectedException failure) {
     saveRefusal(id,user,model.modelId(),failure);
     throw error(HttpStatus.CONFLICT,"Banana：" + failure.getMessage() + "；同一请求不会自动重试生图");
@@ -241,13 +257,35 @@ public class CommerceSampleService {
     "/api/v1/product-print-capture/results/" + id + "/image", saved.parentId(), saved.assetKind());
  }
 
- public record CaptureResult(String imageId, String id, String status, String imageUrl, String message, boolean bananaRetry) {}
+ public record CaptureResult(String imageId, String id, String status, String imageUrl, String message, boolean bananaRetry, String sourceSide) {
+  public CaptureResult(String imageId,String id,String status,String imageUrl,String message,boolean bananaRetry){
+   this(imageId,id,status,imageUrl,message,bananaRetry,null);
+  }
+ }
+
+ private String sourceSide(Map<String,Object> source) {
+  Object data = source.get("result_json");
+  return data == null ? null : json.readTree(data.toString()).path("sourceSide").asString(null);
+ }
+
+ static String capturePrintPrompt(String side, boolean banana) {
+  if (side == null) return banana ? BANANA_PRINT_PROMPT : CAPTURE_PRINT_PROMPT;
+  String subject = switch(side) {
+   case "FRONT" -> "只提取衣服正面可见的印花。若同图也展示背面，忽略背面的全部图案。";
+   case "BACK" -> "只提取衣服背面可见的印花。若同图也展示正面，忽略正面的全部图案。";
+   case "UNKNOWN" -> "面向不明，只提取照片中可见的印花，不推测另一面的图案。";
+   default -> throw error(HttpStatus.BAD_REQUEST,"印花面向无效");
+  };
+  return subject + "按原样保留图案、文字、配色和相对布局，校正视角为平面图稿；排除衣服、背景和店铺水印。"
+          + (banana ? "用均匀纯白画布并四周留白，不加阴影、描边或棋盘格。"
+                    : "输出一张带 alpha 通道的透明 PNG，保留图案中的白色细节。");
+ }
 
  List<CaptureResult> captureResults(String captureId, PlatformPrincipal user) {
   access(user);
   String prefix = "来源采集商品 " + captureId + " / ";
   return db.query("""
-    SELECT source.prompt AS binding, art.id, art.status, art.model_id,
+    SELECT source.prompt AS binding, JSON_UNQUOTE(JSON_EXTRACT(source.result_json,'$.sourceSide')) AS source_side, art.id, art.status, art.model_id,
            art.storage_key IS NOT NULL AS archived,
            art.status='RESULT_RECEIVED' AND JSON_TYPE(JSON_EXTRACT(art.result_json,'$.artifact.dataBase64'))='STRING' AS inline_image,
            CASE WHEN art.status='REJECTED' THEN JSON_UNQUOTE(JSON_EXTRACT(art.result_json,'$.message')) END AS reason,
@@ -273,7 +311,7 @@ public class CommerceSampleService {
    String message = TRANSPARENCY_REJECTED.equals(status) ? transparencyFailure(model) : row.getString("reason");
    boolean retry = "REJECTED".equals(status) && ModelConfigService.CAPTURE_PRINT_MODEL_ID.equals(model)
        && eligibleForBanana(row.getString("failure_kind"), row.getInt("provider_status"));
-   return new CaptureResult(row.getString("binding").substring(prefix.length()), id, status, imageUrl, message, retry);
+   return new CaptureResult(row.getString("binding").substring(prefix.length()), id, status, imageUrl, message, retry, row.getString("source_side"));
   }, user.organizationId(), user.userId(), prefix + "%");
  }
 

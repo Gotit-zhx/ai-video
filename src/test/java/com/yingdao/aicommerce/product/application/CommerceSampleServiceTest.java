@@ -201,6 +201,26 @@ class CommerceSampleServiceTest {
   verify(fixture.models, times(1)).requireCapturePrintConnection("org");
  }
 
+ @Test void selectedBackIsBoundToTheSourceAndRetainedOnBananaFallback() throws Exception {
+  var fixture = new SubmittedSample("UPLOADED","PRINT_EXTRACT",archiveDirectory.resolve("back-print"));
+  fixture.db.parent.put("prompt","来源采集商品 capture-a / image-a");
+  fixture.db.parent.put("result_json","{\"sourceSide\":\"BACK\"}");
+  when(fixture.models.requireCapturePrintConnection("org")).thenReturn(CAPTURE_MODEL);
+  when(fixture.models.capturePrintBananaConnection("org")).thenReturn(java.util.Optional.of(BANANA_MODEL));
+  when(fixture.gateway.generateCapturePrintArtwork(anyString(),anyString(),same(CAPTURE_MODEL),anyList()))
+    .thenThrow(new CommerceImageRejectedException("拒绝","POLICY",400));
+  String raw = java.util.Base64.getEncoder().encodeToString(png(true,false));
+  when(fixture.gateway.generateCapturePrintWithBanana(anyString(),anyString(),same(BANANA_MODEL),anyList()))
+    .thenReturn(bananaResponse(raw));
+  var result = fixture.service.extractCapturePrint("back-print-key","capture-a","image-a","BACK",
+     () -> fail("Reuses the archived source"),fixture.user);
+  assertEquals("BACK",result.sourceSide());
+  verify(fixture.gateway).generateCapturePrintArtwork(contains("只提取衣服背面"),anyString(),same(CAPTURE_MODEL),anyList());
+  verify(fixture.gateway).generateCapturePrintWithBanana(contains("忽略正面的全部图案"),anyString(),same(BANANA_MODEL),anyList());
+  assertThrows(com.yingdao.aicommerce.common.exception.BusinessException.class, () ->
+    fixture.service.extractCapturePrint("back-print-key","capture-a","image-a","FRONT",() -> fail(),fixture.user));
+ }
+
  @Test void missingImg2ConnectionDoesNotFallBackOrStartASampleAttempt()throws Exception{
   var fixture=new SubmittedSample("UPLOADED","PRINT_EXTRACT",archiveDirectory.resolve("missing-img2"));
   when(fixture.models.transparentArtworkConnection("org")).thenReturn(java.util.Optional.empty());

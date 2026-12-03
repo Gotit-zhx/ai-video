@@ -16,7 +16,7 @@ const result = imageId => ({id: `print-${imageId}`, imageId, status: 'READY', im
 const shortSleeve = {id: 'style', name: '短袖', variants: [{image: '/base.png', styleCode: 'A01'}]};
 
 async function workspace(t, submit, history = [], styles = {ready: [shortSleeve], editable: [shortSleeve]},
-                         recover = async entry => entry, retryBanana = async entry => entry) {
+                         recover = async entry => entry, retryBanana = async entry => entry, analyze = () => [{side:'FRONT', description:'胸前印花'}]) {
   const dom = new JSDOM(html, {
     url: `https://example.test/#product-print-capture?capture=${captureId}`,
     runScripts: 'outside-only'
@@ -92,11 +92,17 @@ async function workspace(t, submit, history = [], styles = {ready: [shortSleeve]
       drafts.push(options.body);
       return success({id: 'draft-id', title: '印花上衣', status: 'READY', stock: 18});
     }
+    if (path === `${endpoint}/${captureId}/analyze-print-sides`) {
+      const {imageId,confirmed} = JSON.parse(options.body);
+      assert.equal(confirmed,true);
+      return success({imageId, prints: await analyze(imageId)});
+    }
     assert.equal(path, `${endpoint}/${captureId}/extract`);
     const imageId = JSON.parse(options.body).imageId;
     assert.equal(JSON.parse(options.body).confirmed, true);
-    submissions.push({imageId, key: options.headers['Idempotency-Key']});
-    return success(await submit(imageId, history));
+    const {sourceSide} = JSON.parse(options.body);
+    submissions.push({imageId, sourceSide, key: options.headers['Idempotency-Key']});
+    return success(await submit(imageId, history, sourceSide));
   };
   window.document.querySelector('#print-capture-workspace').hidden = false;
   window.eval(source);
@@ -108,6 +114,11 @@ async function workspace(t, submit, history = [], styles = {ready: [shortSleeve]
     resultButtons: () => [...get('results').querySelectorAll('[data-result]')],
     sourceImages: () => [...get('source-images').querySelectorAll('input')],
     extract: async () => {
+      if (get('extract').textContent.startsWith('识别')) {
+        get('confirm-model').click();
+        get('extract').click();
+        await flush();
+      }
       get('confirm-model').click();
       get('extract').click();
       await flush();
@@ -229,7 +240,7 @@ test('a batch continues after one refusal and completed prints remain selectable
     return saved;
   });
   for (const input of app.sourceImages()) input.click();
-  assert.equal(app.get('extract').textContent, '提取 3 张');
+  assert.equal(app.get('extract').textContent, '识别 3 张图的印花面');
   assert.equal(app.get('extract').disabled, true);
   await app.extract();
   assert.deepEqual(app.submissions.map(entry => entry.imageId), ['a', 'b', 'c']);
@@ -685,4 +696,133 @@ test('returning to a template reduced to one new style auto-selects its only bas
   await flush();
   assert.equal(app.drafts.length, 1);
   assert.equal(app.bulk[0].draft.printVariantCount, 1);
+});
+
+const reversibleStyle = {id: 'both-sides', name:'短袖', version:7, variants: [
+  {id:'shirt', name:'T 恤', styleCode:'A01', image:'/front.png', backImage:'/back.png'}
+]};
+const readPngFixture = (window, file) => new Promise(resolve => {
+  const reader = new window.FileReader();
+  reader.onload = () => resolve(JSON.parse(reader.result));
+  reader.readAsText(file);
+});
+
+test('one photo with distinct front and back prints waits for review, then extracts both with distinct keys', async t => {
+  const submit = (imageId, history, sourceSide) => {
+    const row = {...result(imageId), id:imageId + sourceSide, sourceSide};
+    history.push(row);
+    return row;
+  };
+  const page = await workspace(t, submit, [], undefined, undefined, undefined,
+    () => [{side:'FRONT', description:'胸前字母'}, {side:'BACK', description:'背后蝴蝶'}]);
+  page.sourceImages()[0].click();
+  page.get('confirm-model').click();
+  page.get('extract').click();
+  await flush();
+  assert.equal(page.submissions.length,0);
+  assert.equal(page.get('analysis-choices').querySelector('select').value,'BOTH');
+  assert.match(page.get('analysis-choices').textContent,/胸前字母.*背后蝴蝶/);
+  assert.equal(page.get('extract').disabled,true);
+  await page.extract();
+  assert.deepEqual(page.submissions.map(item=>item.sourceSide),['FRONT','BACK']);
+  assert.equal(new Set(page.submissions.map(item=>item.key)).size,2);
+  assert.match(page.get('results').textContent,/商品图 1 · 正面.*商品图 1 · 背面/);
+});
+
+test('analysis with no print skips extraction, and the operator can correct the detected face', async t => {
+  const page = await workspace(t, result, [], undefined, undefined, undefined, () => []);
+  page.sourceImages()[0].click();
+  await page.extract();
+  const choice = page.get('analysis-choices').querySelector('select');
+  assert.equal(choice.value,'NONE');
+  assert.equal(page.submissions.length,0);
+  assert.equal(page.get('extract').disabled, true);
+  choice.value='BACK'; choice.dispatchEvent(new page.window.Event('change'));
+  if (!page.get('confirm-model').checked) page.get('confirm-model').click();
+  page.get('extract').click(); await flush();
+  assert.deepEqual(page.submissions.map(item=>item.sourceSide), ['BACK']);
+});
+
+test('a front print can be applied to the back alone, then a different print independently added on the front', async t => {
+  const rows = ['a','b'].map(id => ({...result(id),sourceSide:'FRONT'}));
+  const app = await workspace(t, result, rows, {ready:[reversibleStyle],editable:[reversibleStyle]});
+  const {window, get} = app;
+  const frames = new WeakMap();
+  window.HTMLCanvasElement.prototype.getContext = function() {
+    const target = this;
+    return {
+      getImageData: () => ({data:new Uint8Array(16).fill(255)}),
+      clearRect() { frames.delete(target); },
+      drawImage(source, ...args) {
+        const frame = frames.get(target) || {};
+        if (source.src) frame.image = new URL(source.src).pathname;
+        else { frame.print = frames.get(source)?.image || 'initial-art'; frame.x = args[4]; }
+        frames.set(target,frame);
+      }
+    };
+  };
+  window.HTMLCanvasElement.prototype.toBlob = function(cb) {
+    cb(new window.Blob([JSON.stringify(frames.get(this))], {type:'image/png'}));
+  };
+  async function change(name,value) {
+    get(name).value = value;
+    get(name).dispatchEvent(new window.Event('change'));
+    await flush();
+  }
+  await app.chooseStyle('both-sides');
+  await change('side-print','');
+  assert.equal(get('produce').disabled,true);
+  await change('edit-side','BACK');
+  await change('side-print','print-a');
+  get('x').value = '80'; get('x').dispatchEvent(new window.Event('input'));
+  await change('edit-side','FRONT');
+  assert.equal(get('side-print').value,'');
+  assert.equal(get('print-box').hidden,true);
+  get('produce').click(); await flush();
+  const first = app.drafts[0];
+  assert.deepEqual((await readPngFixture(window, first.get('settings'))).printSides,
+    [{variantId:'shirt',frontResultId:null,backResultId:'print-a'}]);
+  assert.deepEqual(await readPngFixture(window,first.get('image')), {image:'/front.png'});
+  assert.equal((await readPngFixture(window,first.get('backImage'))).print,'/print-a.png');
+  await change('side-print','print-b');
+  get('x').value = '20'; get('x').dispatchEvent(new window.Event('input'));
+  await change('edit-side','BACK');
+  assert.equal(get('x').value,'80');
+  get('produce').click(); await flush();
+  const second=app.drafts[1];
+  assert.deepEqual((await readPngFixture(window,second.get('settings'))).printSides,
+    [{variantId:'shirt',frontResultId:'print-b',backResultId:'print-a'}]);
+  const front=await readPngFixture(window,second.get('image')), back=await readPngFixture(window,second.get('backImage'));
+  assert.equal(front.image,'/front.png'); assert.equal(front.print,'/print-b.png');
+  assert.equal(back.image,'/back.png'); assert.equal(back.print,'/print-a.png');
+  assert.ok(front.x < back.x);
+});
+
+test('a front-only variant disables the back and records an explicit front-only configuration', async t => {
+  const template={...reversibleStyle,variants:[{id:'front-only', name:'单面', image:'/front.png'}]};
+  const app=await workspace(t,result,[result('a')],{ready:[template],editable:[template]});
+  await app.chooseStyle(template.id);
+  assert.equal(app.get('edit-side').querySelector('[value=BACK]').disabled,true);
+  app.get('produce').click(); await flush();
+  const body=app.drafts[0];
+  assert.equal(body.getAll('backImage').length,0);
+  assert.deepEqual((await readPngFixture(app.window,body.get('settings'))).printSides,
+    [{variantId:'front-only',frontResultId:'print-a',backResultId:null}]);
+});
+
+test('a saved legacy print can explicitly request another face without guessing or resubmitting its original extraction', async t => {
+  const prior=result('a');
+  const app=await workspace(t, (imageId, history, sourceSide) => {
+    const next={...result(imageId),id:'new-back',sourceSide}; history.push(next); return next;
+  }, [prior],undefined,undefined,undefined,()=>[{side:'FRONT',description:'胸口字母'},{side:'BACK',description:'背后花纹'}]);
+  const {get,window}=app;
+  get('results').querySelector('[aria-label$="识别其他面"]').click();
+  get('confirm-model').click(); get('extract').click(); await flush();
+  const choice=get('analysis-choices').querySelector('select');
+  assert.equal(choice.value,'');
+  assert.equal(get('extract').disabled,true);
+  choice.value='BACK'; choice.dispatchEvent(new window.Event('change'));
+  await app.extract();
+  assert.deepEqual(app.submissions.map(row=>row.sourceSide),['BACK']);
+  assert.deepEqual(app.resultButtons().map(button=>button.dataset.result),['print-a','new-back']);
 });

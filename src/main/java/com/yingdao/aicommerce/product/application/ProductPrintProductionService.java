@@ -28,6 +28,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 @Service
 public class ProductPrintProductionService {
@@ -40,7 +42,12 @@ public class ProductPrintProductionService {
     private static final String SKU_ORDER = "STYLE_COLOR_SIZE";
     private static final String SHARED_IMAGE_KEY = "printSharedColorImage";
 
-    public record Settings(String resultId, String templateId, Long templateVersion, boolean templateOnly, List<String> variantIds) {
+    public record Settings(String resultId, String templateId, Long templateVersion, boolean templateOnly, List<String> variantIds,
+                           List<SideSelection> printSides) {
+        public Settings(String resultId, String templateId, Long templateVersion, boolean templateOnly, List<String> variantIds) {
+            this(resultId, templateId, templateVersion, templateOnly, variantIds, null);
+        }
+
         public Settings(String resultId, String templateId, Long templateVersion, boolean templateOnly) {
             this(resultId, templateId, templateVersion, templateOnly, null);
         }
@@ -49,6 +56,7 @@ public class ProductPrintProductionService {
             this(resultId, templateId, templateVersion, false);
         }
     }
+    public record SideSelection(String variantId, String frontResultId, String backResultId) {}
     public record Draft(String id, String title, String status, String thumbnailUrl, int skuCount,
                         List<ProductPublishWorkflowService.PrintSkuView> printSkus) {}
     private static final int DEFAULT_STOCK = 999;
@@ -87,19 +95,25 @@ public class ProductPrintProductionService {
 
     @Transactional
     public Draft prepare(String sourceId, Settings settings, List<MultipartFile> images, PlatformPrincipal user) {
+        return prepare(sourceId, settings, images, List.of(), user);
+    }
+
+    @Transactional
+    public Draft prepare(String sourceId, Settings settings, List<MultipartFile> images, List<MultipartFile> backImages,
+                         PlatformPrincipal user) {
         if (user == null) throw new BusinessException(HttpStatus.UNAUTHORIZED, "请先登录");
         if (!user.permissionCodes().containsAll(List.of("product:edit", "product:publish"))) {
             throw new BusinessException(HttpStatus.FORBIDDEN, "缺少商品制作和上传权限");
         }
-        boolean hasArtwork = print.results(sourceId, user).stream()
-                .anyMatch(result -> result.id().equals(settings.resultId()) && result.imageUrl() != null);
-        if (!hasArtwork) throw bad("请选择可用的印花提取结果");
+        var available = print.results(sourceId, user).stream().filter(result -> result.imageUrl() != null)
+                .map(CommerceSampleService.CaptureResult::id).collect(Collectors.toSet());
+        if (settings == null || !available.contains(settings.resultId())) throw bad("请选择可用的印花提取结果");
         var template = templates.requirePrintBase(settings.templateId(), user);
         if (settings.templateVersion() != null && settings.templateVersion() != template.version()) {
             throw new BusinessException(HttpStatus.CONFLICT, "采集模板已有更新，请刷新后重新制作");
         }
         String templateId = template.id();
-        var layouts = PrintLayout.select(template.variants(), settings.variantIds(), images);
+        var layouts = PrintLayout.select(template.variants(), settings, images, backImages == null ? List.of() : backImages, available);
         var first = layouts.getFirst();
         var variant = first.style();
         boolean multi = layouts.size() > 1;
@@ -165,8 +179,17 @@ public class ProductPrintProductionService {
                 : sourceSkus.stream().map(ProductCaptureSku::getPrice).min(Comparator.naturalOrder()).orElseThrow();
         BigDecimal priceMax = templateOnly ? primary.price()
                 : sourceSkus.stream().map(ProductCaptureSku::getPrice).max(Comparator.naturalOrder()).orElseThrow();
-        Object layoutIdentity = template.variants().size() == 1 ? first.hash()
-                : layouts.stream().map(layout -> List.of(layout.style().id(), layout.hash())).toList();
+        // The explicit and legacy representations of the same front-only request must recover the same draft.
+        boolean standardFront = layouts.stream().allMatch(layout -> layout.sides() == null ||
+                (layout.sides().backResultId() == null && settings.resultId().equals(layout.sides().frontResultId())));
+        Object layoutIdentity;
+        if (!standardFront) {
+            layoutIdentity = layouts.stream().map(layout -> List.of(layout.style().id(), layout.sides(),
+                    CommerceImageArchive.sha(layout.png()), layout.backPng() == null ? "" : CommerceImageArchive.sha(layout.backPng()))).toList();
+        } else {
+            layoutIdentity = template.variants().size() == 1 ? first.hash()
+                    : layouts.stream().map(layout -> List.of(layout.style().id(), layout.hash())).toList();
+        }
         String org = user.organizationId();
         String hash = CommerceImageArchive.sha(json.writeValueAsBytes(List.of(
                 templateOnly ? "template-listing" : "source-specs", user.userId(), sourceId, source.getId(), source.getVersion(), settings.resultId(), templateId,
@@ -174,10 +197,10 @@ public class ProductPrintProductionService {
         String key = KEY_PREFIX + hash;
         ProductCapture existing = captureMapper.selectOne(query(org, key));
         if (existing != null) {
-            return draftView(existing, CommercePublicationDrafts.PREFIX + archive.store(org, first.png()).storageKey());
+            return draftView(existing, CommercePublicationDrafts.PREFIX + archive.store(org, first.cover()).storageKey());
         }
 
-        var archived = layouts.stream().map(layout -> archive.store(org, layout.png())).toList();
+        var archived = layouts.stream().map(layout -> archive.store(org, layout.cover())).toList();
         String url = CommercePublicationDrafts.PREFIX + archived.getFirst().storageKey();
         var normalized = new LinkedHashMap<String, Object>(templateOnly ? Map.of() : sourceDetail.normalizedData());
         normalized.remove("images");
@@ -210,7 +233,21 @@ public class ProductPrintProductionService {
         var raw = new LinkedHashMap<String, Object>(Map.of(TEMPLATE_KEY, templateId, MEASUREMENT_KEY, measurements,
                 SKU_SUFFIX_KEY, pattern.suffix(), "printSkuOrder", SKU_ORDER, SHARED_IMAGE_KEY, sharedColorImage,
                 "printCaptureId", sourceId, "printResultId", settings.resultId()));
-        if (first.baseImageId() != null) raw.put(BLANK_STYLE_IMAGE, first.baseImageId());
+        String blankBack = Objects.requireNonNullElse(first.backBaseImageId(), Objects.toString(first.baseImageId(), ""));
+        if (!blankBack.isEmpty()) raw.put(BLANK_STYLE_IMAGE, blankBack);
+        if (settings.printSides() != null) {
+            var sides = new ArrayList<PrintSideLayout>();
+            for (int i = 0; i < layouts.size(); i++) {
+                var layout = layouts.get(i);
+                String cover = archived.get(i).storageKey();
+                boolean paired = layout.backPng() != null;
+                sides.add(new PrintSideLayout(layout.style().id(), layout.sides().frontResultId(), layout.sides().backResultId(),
+                        paired ? archive.store(org, layout.png()).storageKey() : cover,
+                        paired ? archive.store(org, layout.backPng()).storageKey() : null,
+                        layout.baseImageId(), layout.backBaseImageId(), paired ? cover : null));
+            }
+            raw.put(PrintSideLayout.FIELD, sides);
+        }
         raw.put(ProductPrintSkuSuffixes.FIELD, suffixes.byColor());
         var compositions = new ArrayList<PrintComposition>();
         if (multi) {
@@ -351,28 +388,76 @@ public class ProductPrintProductionService {
         }
     }
 
-    private record PrintLayout(ProductCaptureTemplateService.VariantView style, String baseImageId, byte[] png, String hash,
+    record PrintSideLayout(String variantId, String frontResultId, String backResultId, String frontStorageKey,
+                           String backStorageKey, String frontImageId, String backImageId, String pairedStorageKey) {
+        static final String FIELD = "printSideLayouts";
+
+        static List<PrintSideLayout> read(ProductCapture capture, ObjectMapper json) {
+            if (templateId(capture, json).isEmpty()) return List.of();
+            var value = json.readTree(capture.getRawData()).get(FIELD);
+            return value == null ? List.of() : json.convertValue(value, new TypeReference<List<PrintSideLayout>>() {});
+        }
+    }
+
+    private record SideInput(SideSelection selection, MultipartFile back) {
+        static Map<String, SideInput> byVariant(Settings settings, List<String> ids, List<MultipartFile> backs, Set<String> available) {
+            if (settings.printSides() == null) {
+                if (!backs.isEmpty()) throw bad("请先选择背面印花");
+                return Map.of();
+            }
+            var result = new LinkedHashMap<String, SideInput>();
+            if (settings.printSides().size() != ids.size()) throw bad("请为每个选中的版型确认印花面");
+            int backIndex = 0;
+            boolean primarySelected = false;
+            for (var item : settings.printSides()) {
+                if (item == null || !ids.contains(item.variantId()) || result.containsKey(item.variantId())) throw bad("印花面的版型选择无效");
+                String front = item.frontResultId(), back = item.backResultId();
+                if (front == null && back == null) throw bad("请至少选择一面的印花");
+                if ((front != null && !available.contains(front)) || (back != null && !available.contains(back)))
+                    throw bad("所选正面或背面印花不属于当前商品的可用提取结果");
+                if (back != null && backIndex >= backs.size()) throw bad("请提交对应的背面套版图");
+                result.put(item.variantId(), new SideInput(item, back == null ? null : backs.get(backIndex++)));
+                primarySelected |= settings.resultId().equals(front) || settings.resultId().equals(back);
+            }
+            if (backIndex != backs.size()) throw bad("背面套版图与印花配置数量不一致");
+            if (!primarySelected) throw bad("主印花必须属于已选版型的正面或背面");
+            return result;
+        }
+    }
+
+    private record PrintLayout(ProductCaptureTemplateService.VariantView style, String baseImageId, String backBaseImageId,
+                               SideSelection sides, byte[] png, byte[] backPng, byte[] cover, String hash,
                                Map<ProductCaptureTemplateService.Color, List<ProductCaptureTemplateService.Size>> sizesByColor) {
-        static List<PrintLayout> select(List<ProductCaptureTemplateService.VariantView> variants, List<String> ids,
-                                        List<MultipartFile> images) {
+        static List<PrintLayout> select(List<ProductCaptureTemplateService.VariantView> variants, Settings settings,
+                                        List<MultipartFile> images, List<MultipartFile> backs, Set<String> available) {
             if (variants.isEmpty()) throw bad("请先在模板中保存版型");
+            var ids = settings.variantIds();
             if (ids == null && variants.size() == 1) ids = List.of(variants.getFirst().id());
             if (ids == null || ids.isEmpty() || images == null || ids.size() != images.size()
                     || ids.size() > variants.size() || new HashSet<>(ids).size() != ids.size())
                 throw bad("请为每个选中的版型提交一张对应的套版图");
+            var sides = SideInput.byVariant(settings, ids, backs, available);
             var files = new LinkedHashMap<String, MultipartFile>();
             for (int i = 0; i < ids.size(); i++) files.put(ids.get(i), images.get(i));
             var selected = new ArrayList<PrintLayout>();
             for (var variant : variants) {
                 if (!files.containsKey(variant.id())) continue;
                 byte[] png = imageBytes(files.remove(variant.id()));
+                var input = sides.get(variant.id());
+                byte[] back = null;
+                if (input != null && input.selection().backResultId() != null) {
+                    if (variant.backImageId() == null) throw bad("请先为“" + variant.name() + "”上传背面底图");
+                    back = imageBytes(input.back());
+                }
+                byte[] cover = back == null ? png : ProductPrintFaceSheet.compose(png, back);
                 var sizes = ProductCaptureTemplateService.normalizeSizes(variant.sizes(), true);
                 var choices = new LinkedHashMap<ProductCaptureTemplateService.Color, List<ProductCaptureTemplateService.Size>>();
                 for (var color : variant.colors()) choices.put(color, color.sizes() == null ? sizes
                         : ProductCaptureTemplateService.normalizeSizes(color.sizes(), true));
                 var snapshot = new ProductCaptureTemplateService.VariantView(variant.id(), variant.name(), null, null, null,
                         variant.colors(), ProductPublicationSkuNaming.style(variant.styleCode()), sizes);
-                selected.add(new PrintLayout(snapshot, variant.imageId(), png, CommerceImageArchive.sha(png), choices));
+                selected.add(new PrintLayout(snapshot, variant.imageId(), variant.backImageId(), input == null ? null : input.selection(),
+                        png, back, cover, CommerceImageArchive.sha(cover), choices));
             }
             if (!files.isEmpty()) throw bad("选中的版型已更改，请刷新模板后重试");
             return List.copyOf(selected);

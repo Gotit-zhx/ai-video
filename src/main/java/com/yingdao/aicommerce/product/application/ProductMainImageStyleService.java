@@ -65,11 +65,27 @@ public class ProductMainImageStyleService {
         if (directPrint(request(workflow))) {
             var plan = ProductPrintImagePlan.read(request(workflow), json);
             if (plan != null) {
-                var jobs = printJobs(workflow, plan, false);
+                var work = plan.work();
+                var jobs = printJobs(workflow, work, false);
+                var visible = new ArrayList<>(jobs.subList(0, plan.slots().size()));
+                for (var pair : work.pairs()) {
+                    var current = visible.get(pair.output());
+                    if (current != null && "READY".equals(current.get("status"))) continue;
+                    var front = jobs.get(pair.front());
+                    var back = jobs.get(pair.back());
+                    var face = java.util.stream.Stream.of(front, back).filter(Objects::nonNull)
+                            .filter(row -> !"READY".equals(row.get("status")))
+                            .min(Comparator.comparingInt(row -> switch (Objects.toString(row.get("status"))) {
+                                case "FAILED" -> 0;
+                                case "SUBMITTING", "RESULT_RECEIVED" -> 1;
+                                default -> 2;
+                            })).orElse(null);
+                    if (face != null) visible.set(pair.output(), face);
+                }
                 var images = new ArrayList<ImageProgress>();
                 for (int index = 0; index < plan.slots().size(); index++) {
                     var slot = plan.slots().get(index);
-                    images.add(imageProgress(index, jobs.get(index), slot.original(), workflow, slot.label()));
+                    images.add(imageProgress(index, visible.get(index), slot.original(), workflow, slot.label()));
                 }
                 var urls = images.stream().map(ImageProgress::imageUrl).filter(Objects::nonNull).toList();
                 return new Progress(plan.name(), images.size(), urls.size(), urls, List.copyOf(images));
@@ -126,13 +142,25 @@ public class ProductMainImageStyleService {
         if (directPrint(request(workflow))) {
             var plan = ProductPrintImagePlan.read(request(workflow), json);
             if (plan != null) {
-                var jobs = printJobs(workflow, plan, true);
+                var work = plan.work();
+                var jobs = printJobs(workflow, work, true);
                 if (jobs.contains(null)) {
-                    preparePrintPlan(workflow, capture, plan, jobs);
-                    jobs = printJobs(workflow, plan, true);
+                    preparePrintPlan(workflow, capture, work, jobs);
+                    jobs = printJobs(workflow, work, true);
                 }
                 if (jobs.contains(null)) throw new BusinessException(HttpStatus.SERVICE_UNAVAILABLE, "图片合成任务尚未完整保存");
-                return processPrintJobs(workflow, jobs);
+                boolean joined = false;
+                for (var pair : work.pairs()) {
+                    var output = jobs.get(pair.output());
+                    if (!"READY".equals(output.get("status")) && "READY".equals(jobs.get(pair.front()).get("status"))
+                            && "READY".equals(jobs.get(pair.back()).get("status"))) {
+                        finishColorPair(workflow.getOrganizationId(), output, jobs.get(pair.front()), jobs.get(pair.back()));
+                        joined = true;
+                    }
+                }
+                boolean allGenerated = processPrintJobs(workflow, jobs.stream()
+                        .filter(job -> !ProductPrintImagePlan.PAIRED_COLOR.equals(job.get("size"))).toList());
+                return allGenerated && !joined;
             }
             var job = printJob(workflow);
             if (job == null) {
@@ -149,6 +177,16 @@ public class ProductMainImageStyleService {
         var pending = currentJobs.stream().filter(job -> !"READY".equals(job.get("status"))).findFirst();
         if (pending.isEmpty()) return true;
         return processJob(workflow, pending.get());
+    }
+
+    private void finishColorPair(String org, Map<String, Object> output, Map<String, Object> front, Map<String, Object> back) {
+        byte[] left = Base64.getDecoder().decode(archive.read(org, (String) front.get("storage_key")).dataBase64());
+        byte[] right = Base64.getDecoder().decode(archive.read(org, (String) back.get("storage_key")).dataBase64());
+        var combined = archive.store(org, ProductPrintFaceSheet.compose(left, right));
+        db.update("""
+                UPDATE product_main_image_jobs SET status='READY',storage_key=?,updated_at=NOW(6)
+                WHERE id=? AND organization_id=? AND status='PREPARED'
+                """, combined.storageKey(), output.get("id"), org);
     }
 
     private boolean processPrintJobs(ProductPublishWorkflow workflow, List<Map<String, Object>> jobs) {
@@ -306,10 +344,10 @@ public class ProductMainImageStyleService {
         return rows.isEmpty() ? null : rows.getFirst();
     }
 
-    private List<Map<String, Object>> printJobs(ProductPublishWorkflow workflow, ProductPrintImagePlan plan, boolean processing) {
+    private List<Map<String, Object>> printJobs(ProductPublishWorkflow workflow, ProductPrintImagePlan.Work work, boolean processing) {
         var ids = new ArrayList<String>();
-        for (int index = 0; index < plan.slots().size(); index++) {
-            ids.add(plan.slots().get(index).jobId(workflow.getOrganizationId(), workflow.getCaptureId(), index, json));
+        for (int index = 0; index < work.slots().size(); index++) {
+            ids.add(work.slots().get(index).jobId(workflow.getOrganizationId(), workflow.getCaptureId(), index, json));
         }
         var parameters = new ArrayList<Object>();
         parameters.add(workflow.getOrganizationId());
@@ -325,19 +363,31 @@ public class ProductMainImageStyleService {
         return ids.stream().map(byId::get).toList();
     }
 
-    private void preparePrintPlan(ProductPublishWorkflow workflow, ProductCapture capture, ProductPrintImagePlan plan,
+    private void preparePrintPlan(ProductPublishWorkflow workflow, ProductCapture capture, ProductPrintImagePlan.Work work,
                                   List<Map<String, Object>> jobs) {
         String org = workflow.getOrganizationId();
-        boolean generate = plan.slots().stream().anyMatch(slot -> !slot.original());
+        boolean generate = work.slots().stream().anyMatch(slot -> !slot.original());
         var compositions = ProductPrintProductionService.PrintComposition.read(capture, json);
-        boolean needsComposition = !compositions.isEmpty() || plan.slots().stream().anyMatch(slot -> !slot.original() && !slot.blankBack());
+        var sideLayouts = ProductPrintProductionService.PrintSideLayout.read(capture, json);
+        boolean needsComposition = !compositions.isEmpty() || !sideLayouts.isEmpty()
+                || work.slots().stream().anyMatch(slot -> !slot.original() && !slot.blankBack());
         String source = needsComposition ? printGuide(workflow, capture, compositions) : null;
         var sources = compositions.stream().map(ProductPrintProductionService.PrintComposition::storageKey)
                 .collect(java.util.stream.Collectors.toSet());
+        for (var layout : sideLayouts) {
+            if (layout.backResultId() == null) continue;
+            boolean matches = compositions.isEmpty() ? Objects.equals(source, layout.pairedStorageKey())
+                    : compositions.stream().anyMatch(comp -> comp.style().id().equals(layout.variantId())
+                            && comp.storageKey().equals(layout.pairedStorageKey()));
+            if (!matches) throw conflict("正反面排版与当前商品不一致，请重新套版");
+            sources.add(layout.frontStorageKey());
+            sources.add(layout.backStorageKey());
+            sources.add(layout.pairedStorageKey());
+        }
         String modelId = generate ? models.requireCapturePrintConnection(org).id() : "";
-        for (int index = 0; index < plan.slots().size(); index++) {
+        for (int index = 0; index < work.slots().size(); index++) {
             if (jobs.get(index) != null) continue;
-            var slot = plan.slots().get(index);
+            var slot = work.slots().get(index);
             String garment = source;
             if (slot.blankBack()) {
                 // Both inputs are immutable, organization-scoped originals. Never send the composed front to this job.
@@ -348,12 +398,15 @@ public class ProductMainImageStyleService {
                 garment = slot.sourceKey();
             }
             String reference = slot.referenceKey() == null ? garment : slot.referenceKey();
+            if (ProductPrintImagePlan.PAIRED_COLOR.equals(slot.size()) && sideLayouts.stream().noneMatch(
+                    side -> Objects.equals(side.frontStorageKey(), slot.sourceKey()) && Objects.equals(side.backStorageKey(), reference)))
+                throw conflict("规格图正反面与已确认的版型不一致，请重新套版");
             if (slot.original()) archive.read(org, reference);
             db.update("""
                     INSERT IGNORE INTO product_main_image_jobs(id,organization_id,workflow_id,capture_id,sort_order,
                     source_key,reference_key,prompt,size,model_config_id,template_fingerprint,status,storage_key,updated_at)
                     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,NOW(6))
-                    """, plan.jobId(capture, index, json), org, workflow.getId(), capture.getId(), index,
+                    """, slot.jobId(org, capture.getId(), index, json), org, workflow.getId(), capture.getId(), index,
                     slot.original() ? reference : garment, reference, slot.prompt(), slot.size(),
                     slot.original() ? "" : modelId, slot.fingerprint(json), slot.original() ? "READY" : "PREPARED",
                     slot.original() ? reference : null);
