@@ -85,6 +85,7 @@ class FinanceConfigurationIntegrationTest {
         if(version>=156)migration("V156__finance_ad_campaign_metadata.sql");
         if(version>=157)migration("V157__finance_projection_baseline_revisions.sql");
         if(version>=158)migration("V158__finance_shopee_gms_reference.sql");
+        migration("V225__finance_shopee_wallet_payments.sql");
         assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM finance_cost_sources",Integer.class));
         assertEquals(1,db.queryForObject("SELECT legacy_merged FROM finance_cost_sources WHERE id='old2'",Integer.class));
         assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM finance_cost_books",Integer.class),"legacy snapshots remain for audit");
@@ -99,6 +100,8 @@ class FinanceConfigurationIntegrationTest {
         for(String statement:sql.split(";"))if(!statement.isBlank())db.execute(statement);
     }
     @BeforeEach void setup(){
+        db.update("DELETE FROM finance_shopee_wallet_payments");
+        db.update("DELETE FROM finance_shopee_wallet_coverage");
         if(migratedThrough>=156)for(String table:List.of("finance_ad_campaign_metadata","finance_ad_campaign_jobs"))db.update("DELETE FROM "+table);
         for(String table:List.of("finance_shopee_ad_daily","finance_shopee_ad_grants","finance_shopee_ad_groups"))db.update("DELETE FROM "+table);
         for(String table:List.of("finance_ad_bc_stage","finance_ad_bc_costs","finance_ad_bc_sync"))db.update("DELETE FROM "+table);
@@ -716,7 +719,7 @@ class FinanceConfigurationIntegrationTest {
         assertEquals("u",db.queryForObject("SELECT user_id FROM finance_connections WHERE id=?",String.class,shop));
         assertEquals(original,service.shops(colleague).getFirst().get("group_id"));
         assertEquals(1,number(repo.details(colleague,filter,"ORDER",1,50).get("total")));
-        assertEquals(5,db.queryForObject("SELECT COUNT(*) FROM finance_sync_states WHERE checkpoint_json IS NOT NULL",Integer.class));
+        assertEquals(6,db.queryForObject("SELECT COUNT(*) FROM finance_sync_states WHERE checkpoint_json IS NOT NULL",Integer.class));
         assertEquals("finance-access",new TransactionTemplate(tx).execute(status->auth.connection(owner,shop)).tokens().accessToken());
         auth.persistGrant(colleague,MarketplacePlatform.SHOPEE,grant("10001"),otherGroup,shop);
         assertEquals(otherGroup,service.shops(owner).getFirst().get("group_id"));
@@ -857,12 +860,13 @@ class FinanceConfigurationIntegrationTest {
     @Test void authorizationIsIndependentEncryptedScopedAndStartsSyncAutomatically(){
         String id=connect(owner,false),second=connect(other,false);assertNotEquals(id,second);
         assertEquals(1,service.shops(owner).size());assertEquals(true,service.shops(owner).getFirst().get("enabled"));
-        assertEquals(5,service.syncStates(owner).size());
+        assertEquals(Set.of("ORDER","ORDER_LIVE","ORDER_REPAIR","REFUND","SETTLEMENT","SHOPEE_WALLET"),
+                service.syncStates(owner).stream().map(state->text(state.get("channel"))).collect(java.util.stream.Collectors.toSet()));
         assertThrows(BusinessException.class,()->service.ownedShop(other,id));
         String secret=db.queryForObject("SELECT access_token_encrypted FROM finance_connections WHERE id=?",String.class,id);assertNotEquals("finance-access",secret);
         assertEquals("finance-access",cipher.decrypt(secret,"org","finance-shop:u:"+id));
         assertThrows(IllegalStateException.class,()->cipher.decrypt(secret,"org","legacy"));
-        service.configure(owner,id,true,"PHP","Asia/Manila");assertEquals(5,service.syncStates(owner).size());
+        service.configure(owner,id,true,"PHP","Asia/Manila");assertEquals(6,service.syncStates(owner).size());
         assertEquals("commerce-secret-unchanged",db.queryForObject("SELECT secret FROM shop_credentials WHERE id='legacy'",String.class));
     }
     @Test void tiktokAuthorizationCreatesAllLanesAndReauthorizationPreservesActiveWork(){

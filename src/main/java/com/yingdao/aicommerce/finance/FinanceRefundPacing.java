@@ -14,16 +14,18 @@ final class FinanceRefundPacing {
     }
     // Called within the short shop-claim transaction; no waiting and no HTTP under this lock.
     static boolean reserve(FinanceRepository repo,Map<String,Object> state){
-        if(!applies(state))return true;
+        return !applies(state)||reserve(repo,"TIKTOK_SHOP","REFUND");
+    }
+    static boolean reserve(FinanceRepository repo,String platform,String channel){
         var rows=repo.jdbc().queryForList("""
-            SELECT interval_seconds FROM finance_api_pacing WHERE platform='TIKTOK_SHOP' AND channel='REFUND'
+            SELECT interval_seconds FROM finance_api_pacing WHERE platform=? AND channel=?
               AND next_allowed_at<=UTC_TIMESTAMP(6) FOR UPDATE SKIP LOCKED
-            """);
+            """,platform,channel);
         if(rows.isEmpty())return false;
         repo.jdbc().update("""
             UPDATE finance_api_pacing SET next_allowed_at=DATE_ADD(UTC_TIMESTAMP(6),INTERVAL interval_seconds SECOND)
-            WHERE platform='TIKTOK_SHOP' AND channel='REFUND'
-            """);
+            WHERE platform=? AND channel=?
+            """,platform,channel);
         return true;
     }
     static Instant cooldown(FinanceRepository repo){

@@ -20,7 +20,9 @@ final class FinanceSyncClaims {
         var due=db.queryForList("""
             WITH eligible AS (
             SELECT st.organization_id,st.user_id,st.shop_id,st.channel,f.platform,
-              CASE WHEN st.channel='ORDER_REPAIR' THEN 1 ELSE %s END history_rank,
+              CASE WHEN st.channel='ORDER_REPAIR' OR
+                (st.channel='SHOPEE_WALLET' AND JSON_EXTRACT(st.checkpoint_json,'$.backfill')=TRUE)
+                THEN 1 ELSE %s END history_rank,
               st.priority_requested_at,
               CASE WHEN JSON_EXTRACT(st.checkpoint_json,'$.missingSettlementPass')=TRUE THEN 0 ELSE 1 END recovery_rank,
               TIMESTAMPADD(SECOND,CASE WHEN st.channel='ORDER_LIVE' THEN -30 ELSE 0 END,st.next_at) due_at
@@ -66,6 +68,8 @@ final class FinanceSyncClaims {
                         """,shop[0],shop[1],shop[2],candidate.get("channel"));
                     if(rows.isEmpty())return null;
                     if(!FinanceRefundPacing.reserve(repo,rows.getFirst()))return null;
+                    if(FinanceShopeeWalletSync.CHANNEL.equals(candidate.get("channel"))
+                            && !FinanceRefundPacing.reserve(repo,"SHOPEE",FinanceShopeeWalletSync.CHANNEL))return null;
                     String token=UUID.randomUUID().toString();
                     int updated=db.update("""
                         UPDATE finance_sync_states SET lease_until=DATE_ADD(UTC_TIMESTAMP(6),INTERVAL 10 MINUTE),

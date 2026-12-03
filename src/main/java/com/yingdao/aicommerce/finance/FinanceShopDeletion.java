@@ -101,7 +101,11 @@ final class FinanceShopDeletion {
         int stage=(int)number(job.get("stage")),count;
         Object[] keys={org,shop};
         count=switch(stage){
-            case 0 -> delete("finance_sync_states","organization_id=? AND shop_id=?",keys);
+            case 0 -> {
+                int removed=delete("finance_sync_states","organization_id=? AND shop_id=?",keys);
+                if(removed==0)removed=delete("finance_shopee_wallet_payments","organization_id=? AND shop_id=?",keys);
+                yield removed>0?removed:delete("finance_shopee_wallet_coverage","organization_id=? AND shop_id=?",keys);
+            }
             case 1 -> {
                 int removed=delete("finance_cost_target_scans","organization_id=? AND shop_id=?",keys);
                 yield removed>0?removed:delete("finance_cost_rebuilds","organization_id=? AND shop_id=?",keys);
