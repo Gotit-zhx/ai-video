@@ -31,6 +31,7 @@ import java.util.Objects;
 
 @Service
 public class ProductPrintProductionService {
+    static final String BLANK_STYLE_IMAGE = "printBlankStyleImageId";
     public static final String DIRECT_LISTING = "printDirectListing";
     private static final String KEY_PREFIX = "print-production-";
     private static final String TEMPLATE_KEY = "printProductionTemplateId";
@@ -209,6 +210,7 @@ public class ProductPrintProductionService {
         var raw = new LinkedHashMap<String, Object>(Map.of(TEMPLATE_KEY, templateId, MEASUREMENT_KEY, measurements,
                 SKU_SUFFIX_KEY, pattern.suffix(), "printSkuOrder", SKU_ORDER, SHARED_IMAGE_KEY, sharedColorImage,
                 "printCaptureId", sourceId, "printResultId", settings.resultId()));
+        if (first.baseImageId() != null) raw.put(BLANK_STYLE_IMAGE, first.baseImageId());
         raw.put(ProductPrintSkuSuffixes.FIELD, suffixes.byColor());
         var compositions = new ArrayList<PrintComposition>();
         if (multi) {
@@ -349,7 +351,7 @@ public class ProductPrintProductionService {
         }
     }
 
-    private record PrintLayout(ProductCaptureTemplateService.VariantView style, byte[] png, String hash,
+    private record PrintLayout(ProductCaptureTemplateService.VariantView style, String baseImageId, byte[] png, String hash,
                                Map<ProductCaptureTemplateService.Color, List<ProductCaptureTemplateService.Size>> sizesByColor) {
         static List<PrintLayout> select(List<ProductCaptureTemplateService.VariantView> variants, List<String> ids,
                                         List<MultipartFile> images) {
@@ -370,7 +372,7 @@ public class ProductPrintProductionService {
                         : ProductCaptureTemplateService.normalizeSizes(color.sizes(), true));
                 var snapshot = new ProductCaptureTemplateService.VariantView(variant.id(), variant.name(), null, null, null,
                         variant.colors(), ProductPublicationSkuNaming.style(variant.styleCode()), sizes);
-                selected.add(new PrintLayout(snapshot, png, CommerceImageArchive.sha(png), choices));
+                selected.add(new PrintLayout(snapshot, variant.imageId(), png, CommerceImageArchive.sha(png), choices));
             }
             if (!files.isEmpty()) throw bad("选中的版型已更改，请刷新模板后重试");
             return List.copyOf(selected);

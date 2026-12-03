@@ -123,6 +123,7 @@ class ProductMultiStylePrintTest {
         setTemplate(shortMasterChart, vest);
         var draft = production.prepare("source", selection, List.of(vestImage, teeImage), user);
         assertEquals(60, draft.skuCount());
+        assertEquals(tee.imageId(), json.readTree(saved.get().getRawData()).path(ProductPrintProductionService.BLANK_STYLE_IMAGE).asText());
         assertFalse(saved.get().getRawData().contains("\"styleMasterSizes\""));
         assertEquals(60, draft.printSkus().stream().map(ProductPublishWorkflowService.PrintSkuView::sku).distinct().count());
         assertEquals("Classic · White", draft.printSkus().getFirst().color());

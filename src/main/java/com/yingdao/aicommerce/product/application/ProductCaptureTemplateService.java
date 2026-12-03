@@ -150,6 +150,19 @@ public class ProductCaptureTemplateService {
         return view(row(id, organization), organization, false).variants().stream().findFirst().orElse(null);
     }
 
+    String blankStyleSource(String templateId, String org, VariantView selected, String frozenImageId) {
+        String imageId = frozenImageId;
+        if (imageId.isBlank() && selected != null) {
+            // Legacy captures did not store their base image ID. Match the saved style, even after reordering.
+            var variants = json.readValue(row(templateId, org).get("content_json").toString(), new TypeReference<List<Variant>>() {});
+            imageId = variants.stream().filter(v -> Objects.equals(v.id(), selected.id())
+                            && Objects.equals(v.styleCode(), selected.styleCode()))
+                    .map(Variant::imageId).filter(Objects::nonNull).findFirst().orElse("");
+        }
+        if (imageId.isBlank()) throw bad("缺少所选版型的款式底图，请重新确认套版后再制作背面图");
+        return (String) imageRow(imageId, org).get("storage_key");
+    }
+
     /** An absent scope selects the existing enterprise configuration. A style scope must exist in this enterprise. */
     public String settingsScope(String id, PlatformPrincipal user, boolean edit) {
         if (id == null) return "";

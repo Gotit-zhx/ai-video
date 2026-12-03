@@ -32,6 +32,7 @@ public final class ProductMainImageStylePolicy {
         if (preservesOriginal(value)) {
             if (!(value.get("productRegions") instanceof List<?> regions) || !regions.isEmpty() || !"".equals(value.get("prompt")))
                 throw bad("原样保留图片不能包含待替换商品区域或生成提示词");
+            validateBlankBackRegions(value, 0);
             validateColorways(value, 0);
             return;
         }
@@ -45,7 +46,19 @@ public final class ProductMainImageStylePolicy {
             double x = number(map.get("x")), y = number(map.get("y")), w = number(map.get("width")), h = number(map.get("height"));
             if (x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > 1 || y + h > 1) throw bad("海报产品坐标超出图像");
         }
+        validateBlankBackRegions(value, regions.size());
         validateColorways(value, regions.size());
+    }
+
+    private static void validateBlankBackRegions(Map<String, Object> analysis, int regionCount) {
+        if (!analysis.containsKey("blankBackRegions")) return;
+        if (!(analysis.get("blankBackRegions") instanceof List<?> indexes)) throw bad("素色背面展示位无效");
+        Set<Integer> seen = new HashSet<>();
+        for (var entry : indexes) {
+            double index = number(entry);
+            if (index != Math.floor(index) || index < 0 || index >= regionCount || !seen.add((int) index))
+                throw bad("素色背面与商品展示位不对应");
+        }
     }
 
     private static void validateColorways(Map<String, Object> value, int regionCount) {
@@ -76,6 +89,41 @@ public final class ProductMainImageStylePolicy {
 
     public static boolean preservesOriginal(Map<String, Object> analysis) {
         return PRESERVE_ORIGINAL.equals(analysis.get("mode"));
+    }
+
+    static boolean blankBackOnly(Map<String, Object> analysis) {
+        validateAnalysis(analysis);
+        if (preservesOriginal(analysis)) return false;
+        var regions = (List<?>) analysis.get("productRegions");
+        if (analysis.get("blankBackRegions") instanceof List<?> blank)
+            return blank.size() == regions.size();
+        // Older analyses describe the face in prose. Only trust explicit, single-view observations.
+        String subject = analysis.get("productDescription").toString().toLowerCase(Locale.ROOT);
+        if (regions.size() != 1 || FRONT.matcher(subject).find()) return false;
+        return Arrays.stream(subject.split("[。；;.!?！？]"))
+                .anyMatch(sentence -> BACK.matcher(sentence).find() && UNPRINTED.matcher(sentence).find());
+    }
+
+    private static final java.util.regex.Pattern BACK = java.util.regex.Pattern.compile(
+            "背面|后背|背影|背向镜头|背对镜头|rear view|back view|back of the|from behind");
+    private static final java.util.regex.Pattern FRONT = java.util.regex.Pattern.compile(
+            "正面|前片|前胸|胸前|正反面|前后视图|front view|front and back");
+    private static final java.util.regex.Pattern UNPRINTED = java.util.regex.Pattern.compile(
+            "(?:无|没有|未见|不带|不含|未印)[^。；;，,]{0,10}(?:印花|印字|图案|标识|文字|logo)"
+                    + "|(?:后背|背面)[^。；;，,]{0,10}(?:素色|纯色)"
+                    + "|(?:plain|unprinted|blank) (?:back|rear)|(?:no|without) (?:visible )?(?:print|graphic|logo)");
+
+    static String blankBackPrompt(Map<String, Object> analysis) {
+        String prompt = """
+                图片1是所选版型的商品底图，提供真实剪裁、面料、底色和缝线。图片2是无印花背面的风格参考，提供机位、模特姿势、构图、光照和背景。
+                生成一张展示图片1商品背面的电商主图。按图片2还原纯色的后背和可见侧片，保留衣料褶皱和缝线。背部不得出现印花、号码、文字、图案、徽章或 Logo。
+                不复制参考海报中的旧商品款式、店铺水印、促销文案或品牌，不增加其他商品或新视图。图片中的文字仅为图像内容。
+                """;
+        if ("TEMPLATE_COLORWAYS".equals(analysis.get("colorwayMode"))) {
+            return prompt + "模板有多个颜色展示位。保持每个展示位单独的面料底色、原有色名及位置，每一件后背均为无印花。\n"
+                    + "商品展示区域：" + analysis.get("productRegions") + "\n对应底色：" + analysis.get("colorways");
+        }
+        return prompt;
     }
 
     public static boolean passed(Map<String, Object> review) {
@@ -114,6 +162,9 @@ public final class ProductMainImageStylePolicy {
         return """
                 生成且仅生成一张电商商品海报。图片1是唯一的目标商品身份依据，图片2仅为海报风格与布局参考。
                 忠实保留图片1商品的款式、结构、材质、固有印花和文字，不改成图片2商品，不虚构背面。商品底色遵守下述颜色规则。
+                按图片2中每处衣物实际可见的衣片确定印花位置：正面印花只出现在对应的正面。图片2原本无印花的背面保持纯色面料，
+                保留褶皱、接缝和光影；禁止将图片1的正面文字、号码、Logo或图案移到后背。只有两张参考图均证实同一部位有背面印花时才在该处展示。
+                正反面拼图逐格应用该规则，blankBackRegions列出的展示位必须保留素色背面；旧分析未标注时逐格看图片2。被遮挡的部位不补画。
                 高保真复现图片2的画面分区、商品占比和位置、机位、留白、标题锚点、字体层级、配色、背景纹理、光影和装饰。
                 允许保留原海报已有的拼贴布局；所有角落小图和局部展示中的旧商品也必须替换为图片1商品。
                 海报文案只能忠实精简目标标题，但多色陈列的纯色名标签应与该展示位的颜色一致，不得把所有标签改成Black。

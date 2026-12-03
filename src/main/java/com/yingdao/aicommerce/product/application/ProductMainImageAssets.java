@@ -40,11 +40,9 @@ public class ProductMainImageAssets {
         if (!template.equals(saved.path(ProductMainImageStylePolicy.TEMPLATE).asText())) throw conflict("风格主图模板与上传任务不一致");
         var slots = json.convertValue(templates.current(template, capture.getOrganizationId()).get("images"),
                 new tools.jackson.core.type.TypeReference<List<Map<String, Object>>>() {});
-        var rows = db.queryForList("SELECT * FROM product_main_image_jobs WHERE workflow_id=? AND organization_id=? AND capture_id=? ORDER BY sort_order",
-                workflowId, capture.getOrganizationId(), capture.getId()).stream().filter(row -> {
-                    int index = ((Number) row.get("sort_order")).intValue();
-                    return index >= 0 && index < slots.size() && ProductMainImageStylePolicy.fingerprint(slots.get(index), json).equals(row.get("template_fingerprint"));
-                }).toList();
+        var jobs = db.queryForList("SELECT * FROM product_main_image_jobs WHERE workflow_id=? AND organization_id=? AND capture_id=? ORDER BY sort_order",
+                workflowId, capture.getOrganizationId(), capture.getId());
+        var rows = jobsInCurrentOrder(slots, jobs, json);
         if (rows.size() != slots.size() || rows.stream().anyMatch(row -> !"READY".equals(row.get("status"))))
             throw new TemplateChanged();
         var ordered = rows.stream().sorted(Comparator.<Map<String, Object>, Boolean>comparing(row -> {
@@ -71,6 +69,22 @@ public class ProductMainImageAssets {
             image.processed(url);
             return image;
         }).toList();
+    }
+
+    /** A slot fingerprint includes its template image ID, reference and prompt. Its visible position may change after deletion. */
+    static List<Map<String, Object>> jobsInCurrentOrder(List<Map<String, Object>> slots, List<Map<String, Object>> jobs, ObjectMapper json) {
+        var byFingerprint = new HashMap<Object, Map<String, Object>>();
+        for (var job : jobs) byFingerprint.putIfAbsent(job.get("template_fingerprint"), job);
+        var ordered = new ArrayList<Map<String, Object>>();
+        for (int position = 0; position < slots.size(); position++) {
+            var job = byFingerprint.get(ProductMainImageStylePolicy.fingerprint(slots.get(position), json));
+            if (job != null) {
+                var current = new LinkedHashMap<>(job);
+                current.put("sort_order", position);
+                ordered.add(current);
+            }
+        }
+        return ordered;
     }
 
     private List<ProductCaptureImage> printGallery(ProductCapture capture, Map<String, Object> request) {

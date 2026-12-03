@@ -48,6 +48,53 @@ class ProductPrintImagePlanTest {
         assertEquals("Large", json.readTree(upload.getLast().getAttributesJson()).get("Size").asText());
     }
 
+    @Test void plainBackUsesTheBlankStyleImageWhileFrontAndMixedPostersKeepTheirOwnReferences() {
+        var front = ProductMainImageStylePolicyTest.analysis();
+        var back = new java.util.LinkedHashMap<>(front);
+        back.put("blankBackRegions", List.of(0));
+        var mixed = ProductMainImageStylePolicyTest.colorAnalysis();
+        mixed.put("blankBackRegions", List.of(1));
+        var photos = List.of(front, back, mixed, ProductMainImageStylePolicyTest.originalAnalysis());
+        var templates = new java.util.ArrayList<Map<String, Object>>();
+        for (int i = 0; i < photos.size(); i++)
+            templates.add(Map.of("storageKey", "photo-" + i, "width", 1024, "height", 1024, "analysis", photos.get(i)));
+        var plan = ProductPrintImagePlan.create(detail(List.of(sku("red-l", "RED", "Large", "269", 8))),
+                Map.of("name", "SWEET A10", "images", templates), style(), "", json, () -> "clean-red-A10");
+        var gallery = plan.slots().subList(0, 4);
+        assertEquals(List.of("photo-0", "photo-1", "photo-2", "photo-3"), gallery.stream()
+                .map(ProductPrintImagePlan.Slot::referenceKey).toList());
+        assertEquals(List.of(false, false, false, true), gallery.stream().map(ProductPrintImagePlan.Slot::original).toList());
+        assertTrue(gallery.get(1).blankBack());
+        assertEquals("clean-red-A10", gallery.get(1).sourceKey());
+        assertTrue(gallery.get(1).prompt().contains("图片1是所选版型的商品底图"));
+        assertFalse(gallery.get(1).prompt().contains("Target garment"));
+        assertNull(gallery.get(0).sourceKey());
+        assertTrue(gallery.get(2).prompt().contains("blankBackRegions=[1]"));
+        assertTrue(gallery.get(2).prompt().contains("正反面拼图逐格"));
+    }
+
+    @Test void existingSweetA10SingleUnprintedBackIgnoresOldRegenerationPrompt() {
+        var analysis = ProductMainImageStylePolicyTest.analysis();
+        analysis.put("productDescription", "待替换商品为模特身穿的深棕色短袖圆领上衣，以背面为主、略带侧面的角度展示，衣身呈修身轮廓，表面未见明显印花。模特的头发、皮肤、手臂与黑色下装属于穿搭和展示载体，不属于待替换商品。画面无独立商品小图或局部特写。");
+        analysis.put("prompt", "请在模特所穿服装上复现{{product}}的印花和文字");
+        var template = Map.<String,Object>of("images", List.of(Map.of("analysis", analysis, "storageKey", "back",
+                "width", 1024, "height", 1024)));
+        var detail = detail(List.of(sku("red-l", "RED", "Large", "269", 8)));
+        when(capture.getTitle()).thenReturn("28 star print");
+        var back = ProductPrintImagePlan.create(detail, template, style(), "", json, () -> "frozen-clean-red").slots().getFirst();
+        assertTrue(back.blankBack());
+        assertEquals("frozen-clean-red", back.sourceKey());
+        assertEquals("back", back.referenceKey());
+        assertFalse(back.prompt().contains("28"));
+        assertFalse(back.prompt().contains("请在模特所穿服装上复现"));
+        assertThrows(com.yingdao.aicommerce.common.exception.BusinessException.class,
+                () -> ProductPrintImagePlan.create(detail, template, style(), "", json, () -> null));
+        analysis.put("productDescription", "模特背面有大幅号码印花");
+        assertFalse(ProductMainImageStylePolicy.blankBackOnly(analysis));
+        analysis.put("productDescription", "白色无印花T恤，正面略侧身，后背被手臂遮挡");
+        assertFalse(ProductMainImageStylePolicy.blankBackOnly(analysis));
+    }
+
     private List<ProductCaptureSku> upload(ProductPrintImagePlan plan, List<ProductCaptureSku> sourceSkus) {
         var db = mock(JdbcTemplate.class);
         var archive = mock(CommerceImageArchive.class);

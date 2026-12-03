@@ -191,8 +191,11 @@ public class ProductPublishWorkflowService {
                 var style = offer == null ? captureTemplates.printStyle(printTemplate, principal.organizationId())
                         : objectMapper.convertValue(objectMapper.readTree(capture.getRawData()).path(ProductPrintListingProfile.STYLE),
                                 ProductCaptureTemplateService.VariantView.class);
+                var archivedStyle = offer == null ? null : style;
                 printPlan = ProductPrintImagePlan.create(captureDetail, poster, style,
-                        ProductPublicationSkuNaming.style(body.get(ProductPublicationSkuNaming.FIELD)), objectMapper);
+                        ProductPublicationSkuNaming.style(body.get(ProductPublicationSkuNaming.FIELD)), objectMapper,
+                        () -> captureTemplates.blankStyleSource(printTemplate, principal.organizationId(), archivedStyle,
+                                objectMapper.readTree(capture.getRawData()).path(ProductPrintProductionService.BLANK_STYLE_IMAGE).asText("")));
                 body.put(ProductPrintImagePlan.SNAPSHOT, objectMapper.convertValue(printPlan, new TypeReference<Map<String, Object>>() {}));
             }
         }

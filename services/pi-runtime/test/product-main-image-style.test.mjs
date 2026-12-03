@@ -18,6 +18,15 @@ function colorStyle() {
     colorways:['Black','Gray','Pink','Red','White','Cream'].map((label,i)=>({
       regionIndex:i,colorName:label,label,colorHex:['#202020','#C9C9C9','#F2B6CC','#AC0825','#F8F8F8','#EEE3CB'][i]}))};
 }
+test('blank garment backs retain their region identities across single shots and collages', () => {
+  const regions = colorStyle();
+  assert.deepEqual(validatePosterStyle({...regions, blankBackRegions:[1, 4]}).blankBackRegions, [1, 4]);
+  for (const invalid of [[1,1], [6], [-1], [0.5], ['0'], null])
+    assert.throws(() => validatePosterStyle({...regions, blankBackRegions:invalid}));
+  assert.match(POSTER_STYLE_PROMPT, /衣片朝向/);
+  assert.match(POSTER_STYLE_PROMPT, /正反面拼图逐区域判断/);
+});
+
 test('six-color template retains per-region garment colors and labels, separately from the backdrop', () => {
   assert.deepEqual(validatePosterStyle(colorStyle()),colorStyle());
   assert.match(POSTER_STYLE_PROMPT,/六种颜色不得压成六个black/);

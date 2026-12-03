@@ -74,6 +74,22 @@ class ProductMainImageAssetsTest {
         when(templates.current(template,"org")).thenReturn(Map.of("images",List.of(changed)));
         assertThrows(ProductMainImageAssets.TemplateChanged.class,()->assets.verifyCurrentGallery(capture,request(),result));
     }
+    @Test void publishingAfterDeletingAnEarlierSlotUsesRemainingImageIdInItsNewPosition() {
+        var remaining = setup();
+        var removed = new LinkedHashMap<>(remaining);
+        removed.put("imageId", "another-image-with-identical-bytes");
+        when(db.queryForList(contains("SELECT * FROM product_main_image_jobs"), eq(workflow), eq("org"), eq("capture")))
+                .thenReturn(List.of(Map.of("id", "removed-job", "sort_order", 0, "status", "READY", "storage_key", "removed-key",
+                                "template_fingerprint", ProductMainImageStylePolicy.fingerprint(removed, json)),
+                        Map.of("id", "remaining-job", "sort_order", 1, "status", "READY", "storage_key", "remaining-key",
+                                "template_fingerprint", ProductMainImageStylePolicy.fingerprint(remaining, json))));
+        when(archive.read("org", "remaining-key")).thenReturn(new CommerceDesignImageGateway.Reference("image/png", "aW1hZ2U="));
+        var gallery = assets.gallery(capture, request());
+        assertEquals(List.of(ProductMainImageStylePolicy.PREFIX + "remaining-job"),
+                gallery.stream().map(img -> img.getProcessedUrl()).toList());
+        assertEquals(0, gallery.getFirst().getSortOrder());
+        verify(archive, never()).read("org", "removed-key");
+    }
     @Test void previewReadsAreTenantScopedAndDoNotExposeAnotherCompany() {
         when(db.queryForList(anyString(),eq("job"),eq("other-org"))).thenReturn(List.of());
         assertThrows(com.yingdao.aicommerce.common.exception.BusinessException.class, () -> assets.preview("other-org","job"));

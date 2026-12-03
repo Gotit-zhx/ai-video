@@ -23,6 +23,7 @@ import java.util.regex.Pattern;
 /** Immutable image inputs shared by the print workflow, its progress and the marketplace upload. */
 record ProductPrintImagePlan(String name, List<Slot> slots) {
     static final String SNAPSHOT = "printImagePlan";
+    static final String BLANK_BACK_PREFIX = "PRINT_BACK_";
     static final String MOCKUP = "PRINT_COMPOSITION_1";
     static final String POSTER_PREFIX = "PRINT_";
     private static final Pattern STANDARD_SIZE = Pattern.compile(
@@ -48,6 +49,8 @@ record ProductPrintImagePlan(String name, List<Slot> slots) {
 
         boolean original() { return "ORIGINAL".equals(size); }
 
+        boolean blankBack() { return size.startsWith(BLANK_BACK_PREFIX); }
+
         String fingerprint(ObjectMapper json) {
             var inputs = new ArrayList<>(List.of(prompt, size, Objects.toString(referenceKey, "")));
             if (sourceKey != null) inputs.add(sourceKey);
@@ -67,6 +70,12 @@ record ProductPrintImagePlan(String name, List<Slot> slots) {
 
     static ProductPrintImagePlan create(ProductCaptureService.CaptureDetail detail, Map<String, Object> template,
                                         ProductCaptureTemplateService.VariantView style, String styleOverride, ObjectMapper json) {
+        return create(detail, template, style, styleOverride, json, () -> null);
+    }
+
+    static ProductPrintImagePlan create(ProductCaptureService.CaptureDetail detail, Map<String, Object> template,
+                                        ProductCaptureTemplateService.VariantView style, String styleOverride, ObjectMapper json,
+                                        java.util.function.Supplier<String> blankGarmentSource) {
         var slots = new ArrayList<Slot>();
         String name = "GPT Image 2.6 合成";
         if (template.isEmpty()) {
@@ -74,15 +83,26 @@ record ProductPrintImagePlan(String name, List<Slot> slots) {
         } else {
             name = Objects.toString(template.get("name"), "") + " · GPT Image 2.6";
             var images = json.convertValue(template.get("images"), new TypeReference<List<Map<String, Object>>>() {});
+            String blankKey = null;
             for (int index = 0; index < images.size(); index++) {
                 var image = images.get(index);
                 var analysis = json.convertValue(image.get("analysis"), new TypeReference<Map<String, Object>>() {});
-                boolean original = ProductMainImageStylePolicy.preservesOriginal(analysis);
                 String size = ProductMainImageStylePolicy.size(((Number) image.get("width")).intValue(),
                         ((Number) image.get("height")).intValue());
-                slots.add(new Slot("主图 " + (index + 1), List.of(),
-                        original ? "" : ProductMainImageStylePolicy.prompt(Objects.toString(detail.capture().getTitle(), ""), analysis),
-                        original ? "ORIGINAL" : POSTER_PREFIX + size, (String) image.get("storageKey")));
+                String label = "主图 " + (index + 1);
+                String reference = (String) image.get("storageKey");
+                if (ProductMainImageStylePolicy.preservesOriginal(analysis)) {
+                    slots.add(new Slot(label, List.of(), "", "ORIGINAL", reference));
+                } else if (ProductMainImageStylePolicy.blankBackOnly(analysis)) {
+                    if (blankKey == null) blankKey = blankGarmentSource.get();
+                    if (blankKey == null || blankKey.isBlank()) throw bad("制作纯色背面图需要所选版型的款式底图，请重新确认套版");
+                    slots.add(new Slot(label, List.of(), ProductMainImageStylePolicy.blankBackPrompt(analysis),
+                            BLANK_BACK_PREFIX + size, reference, blankKey));
+                } else {
+                    slots.add(new Slot(label, List.of(),
+                            ProductMainImageStylePolicy.prompt(Objects.toString(detail.capture().getTitle(), ""), analysis),
+                            POSTER_PREFIX + size, reference));
+                }
             }
             slots.sort(Comparator.comparing(Slot::original));
         }

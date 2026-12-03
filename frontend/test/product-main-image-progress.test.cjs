@@ -147,3 +147,63 @@ test('product-free images are ready originals without prompt editing or a failed
   assert.doesNotMatch(html, /data-style-prompt|save-prompt|重试失败图片|main-style-region/);
   assert.equal(h.timers.size, 0);
 });
+
+function deleteImage(h, imageId) {
+  const image = {dataset: {imageId}, querySelector: () => null};
+  const control = {dataset: {styleAction: 'delete-image'}, closest: () => image};
+  return h.get('main-style-detail').fire('click', {target: {closest: () => control}});
+}
+
+test('deleting one saved reference refreshes its scoped template, progress, and remaining prompts', async () => {
+  const h = harness();
+  let template = row(Array(6).fill('READY'));
+  const deletions = [];
+  h.context.api = async (url, options) => {
+    if (options?.method === 'DELETE') {
+      deletions.push(url);
+      template = {...template, imageCount: 5, images: template.images.filter(image => image.id !== 'image-3')};
+      return {data: template};
+    }
+    return {data: [template]};
+  };
+  h.window.ProductMainImageStyles.setCaptureTemplate('capture/a', {id: 'capture/a', exists: () => true});
+  await h.flush(); h.select('style');
+  const detail = h.get('main-style-detail');
+  assert.equal((detail.innerHTML.match(/data-style-action="delete-image"/g) || []).length, 6);
+  detail.fire('input', {target: {matches: () => true, value: 'Unsubmitted prompt',
+    closest: () => ({dataset: {imageId: 'image-4'}})}});
+  let confirmed = false;
+  h.window.confirm = message => { assert.match(message, /第 4 张/); return confirmed; };
+  await deleteImage(h, 'image-3');
+  assert.equal(deletions.length, 0);
+  confirmed = true;
+  await deleteImage(h, 'image-3'); await h.refresh();
+  assert.deepEqual(deletions, ['/api/v1/product-main-image-templates/style/images/image-3?captureTemplateId=capture%2Fa']);
+  assert.doesNotMatch(detail.innerHTML, /data-image-id="image-3"/);
+  assert.match(detail.innerHTML, /已处理 5 \/ 5 张/);
+  assert.match(detail.innerHTML, /Unsubmitted prompt/);
+});
+
+test('the last reference requires explicit archive confirmation and returns to the template list', async () => {
+  const h = harness();
+  let rows = [row(['READY'])], deleted = false;
+  h.context.api = async (url, options) => {
+    if (options?.method !== 'DELETE') return {data: rows};
+    assert.equal(url, '/api/v1/product-main-image-templates/style/images/image-0?archiveIfEmpty=true');
+    deleted = true; rows = [];
+    return {data: {id: 'style', status: 'ARCHIVED', imageCount: 0, images: []}};
+  };
+  await h.refresh(); h.select('style');
+  h.window.confirm = message => { assert.match(message, /最后一张.*归档/); return true; };
+  await deleteImage(h, 'image-0');
+  assert.equal(deleted, true);
+  assert.equal(h.get('main-style-detail').hidden, true);
+  assert.match(h.get('main-style-list').innerHTML, /暂无主图风格模板/);
+});
+
+test('read-only template details do not offer deleting reference images', async () => {
+  const h = harness();
+  h.context.hasAnyPermission = () => false;
+  h.rows([row(['FAILED', 'ANALYZING', 'READY'])]); await h.refresh(); h.select('style');
+  assert.doesNotMatch(h.get('main-style-detail').innerHTML, /data-style-action="delete-image"/);
+});

@@ -60,6 +60,14 @@ public class ProductMainImageTemplateController {
         return ApiResponse.ok(Map.of("archived", true));
     }
 
+    @DeleteMapping("/{id}/images/{imageId}")
+    public ApiResponse<ProductMainImageTemplateService.View> deleteImage(@PathVariable String id, @PathVariable String imageId,
+            @RequestParam(required = false) String captureTemplateId, @RequestParam(defaultValue = "false") boolean archiveIfEmpty,
+            @AuthenticationPrincipal PlatformPrincipal user) {
+        return ApiResponse.ok(service.deleteImage(id, imageId, user,
+                captureTemplates.settingsScope(captureTemplateId, user, true), archiveIfEmpty));
+    }
+
     @PatchMapping("/{id}/images/{imageId}")
     public ApiResponse<ProductMainImageTemplateService.View> prompt(@PathVariable String id, @PathVariable String imageId,
             @RequestBody Map<String, String> body, @RequestParam(required = false) String captureTemplateId,

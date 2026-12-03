@@ -145,6 +145,39 @@ public class ProductMainImageTemplateService {
         db.update("UPDATE product_main_image_templates SET archived=TRUE WHERE id=? AND organization_id=?", id, user.organizationId());
     }
 
+    @Transactional
+    public View deleteImage(String id, String imageId, PlatformPrincipal user, String captureTemplateId, boolean archiveIfEmpty) {
+        access(user, true);
+        String org = user.organizationId();
+        // Serialize deletions in the same template, including the decision to archive its last image.
+        var templates = db.queryForList("""
+                SELECT * FROM product_main_image_templates
+                WHERE id=? AND organization_id=? AND COALESCE(capture_template_id,'')=? FOR UPDATE
+                """, id, org, captureTemplateId);
+        if (templates.isEmpty()) throw missing();
+        var template = templates.getFirst();
+        var statuses = db.queryForList("""
+                SELECT status FROM product_main_image_template_images WHERE id=? AND template_id=? AND organization_id=? FOR UPDATE
+                """, String.class, imageId, id, org);
+        if (statuses.isEmpty()) throw new BusinessException(HttpStatus.NOT_FOUND, "模板图片不存在");
+        boolean removed = "REMOVED".equals(statuses.getFirst());
+        if (Boolean.TRUE.equals(template.get("archived"))) {
+            if (removed) return new View(id, (String) template.get("name"), "ARCHIVED", 0, List.of());
+            throw missing();
+        }
+        if (removed) return view(template);
+        // Keep the archived bytes available to print workflows which have already frozen a reference.
+        db.update("""
+                UPDATE product_main_image_template_images SET status='REMOVED',updated_at=NOW(6)
+                WHERE id=? AND template_id=? AND organization_id=?
+                """, imageId, id, org);
+        var remaining = view(template);
+        if (remaining.imageCount() > 0) return remaining;
+        if (!archiveIfEmpty) throw conflict("只剩最后一张图片，请刷新后确认删除并归档模板");
+        db.update("UPDATE product_main_image_templates SET archived=TRUE WHERE id=? AND organization_id=?", id, org);
+        return new View(id, remaining.name(), "ARCHIVED", 0, List.of());
+    }
+
     public View retry(String id, PlatformPrincipal user) { return retry(id, user, ""); }
 
     public View retry(String id, PlatformPrincipal user, String captureTemplateId) {
@@ -181,7 +214,7 @@ public class ProductMainImageTemplateService {
 
     public CommerceDesignImageGateway.Reference image(String id, String imageId, PlatformPrincipal user, String captureTemplateId) {
         access(user, false); scopedRow(id, user.organizationId(), false, captureTemplateId);
-        var rows = db.queryForList("SELECT storage_key FROM product_main_image_template_images WHERE id=? AND template_id=? AND organization_id=?", imageId, id, user.organizationId());
+        var rows = db.queryForList("SELECT storage_key FROM product_main_image_template_images WHERE id=? AND template_id=? AND organization_id=? AND status<>'REMOVED'", imageId, id, user.organizationId());
         if (rows.isEmpty()) throw missing();
         return archive.read(user.organizationId(), (String) rows.getFirst().get("storage_key"));
     }
@@ -261,16 +294,20 @@ public class ProductMainImageTemplateService {
         String id = (String) row.get("id"), org = (String) row.get("organization_id");
         String captureTemplateId = scope(row);
         String query = captureTemplateId.isEmpty() ? "" : "?captureTemplateId=" + captureTemplateId;
-        var images = imageRows(id, org).stream().map(image -> new ImageView((String) image.get("id"), ((Number) image.get("sort_order")).intValue(),
-                "/api/v1/product-main-image-templates/" + id + "/images/" + image.get("id") + query, (String) image.get("status"),
-                ((Number) image.get("width")).intValue(), ((Number) image.get("height")).intValue(),
-                map(image.get("analysis_json")), (String) image.get("error_message"))).toList();
+        var images = new ArrayList<ImageView>();
+        for (var image : imageRows(id, org)) {
+            String imageId = (String) image.get("id");
+            images.add(new ImageView(imageId, images.size(),
+                    "/api/v1/product-main-image-templates/" + id + "/images/" + imageId + query, (String) image.get("status"),
+                    ((Number) image.get("width")).intValue(), ((Number) image.get("height")).intValue(),
+                    map(image.get("analysis_json")), (String) image.get("error_message")));
+        }
         String status = images.stream().anyMatch(image -> "FAILED".equals(image.status())) ? "FAILED"
                 : !images.isEmpty() && images.stream().allMatch(image -> "READY".equals(image.status())) ? "READY" : "ANALYZING";
         return new View(id, (String) row.get("name"), status, images.size(), images);
     }
     private List<Map<String, Object>> imageRows(String id, String org) {
-        return db.queryForList("SELECT * FROM product_main_image_template_images WHERE template_id=? AND organization_id=? ORDER BY sort_order", id, org);
+        return db.queryForList("SELECT * FROM product_main_image_template_images WHERE template_id=? AND organization_id=? AND status<>'REMOVED' ORDER BY sort_order", id, org);
     }
     private Map<String, Object> row(String id, String org, boolean active) {
         var rows = db.queryForList("SELECT * FROM product_main_image_templates WHERE id=? AND organization_id=?" + (active ? " AND archived=FALSE" : ""), id, org);

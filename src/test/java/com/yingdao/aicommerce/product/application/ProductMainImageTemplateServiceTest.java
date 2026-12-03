@@ -31,6 +31,7 @@ class ProductMainImageTemplateServiceTest {
         assertEquals(HttpStatus.FORBIDDEN, assertThrows(BusinessException.class,
                 () -> service.create("Style", List.of(), "request-1", viewer)).getStatus());
         assertThrows(BusinessException.class, () -> service.archive(id, viewer));
+        assertThrows(BusinessException.class, () -> service.deleteImage(id, "image", viewer, "", true));
         assertThrows(BusinessException.class, () -> service.savePrompt(id, "image", "{{product}}", viewer));
         verifyNoInteractions(db, archive, vision, executor);
     }

@@ -330,7 +330,8 @@ public class ProductMainImageStyleService {
         String org = workflow.getOrganizationId();
         boolean generate = plan.slots().stream().anyMatch(slot -> !slot.original());
         var compositions = ProductPrintProductionService.PrintComposition.read(capture, json);
-        String source = generate || !compositions.isEmpty() ? printGuide(workflow, capture, compositions) : null;
+        boolean needsComposition = !compositions.isEmpty() || plan.slots().stream().anyMatch(slot -> !slot.original() && !slot.blankBack());
+        String source = needsComposition ? printGuide(workflow, capture, compositions) : null;
         var sources = compositions.stream().map(ProductPrintProductionService.PrintComposition::storageKey)
                 .collect(java.util.stream.Collectors.toSet());
         String modelId = generate ? models.requireCapturePrintConnection(org).id() : "";
@@ -338,7 +339,11 @@ public class ProductMainImageStyleService {
             if (jobs.get(index) != null) continue;
             var slot = plan.slots().get(index);
             String garment = source;
-            if (slot.sourceKey() != null) {
+            if (slot.blankBack()) {
+                // Both inputs are immutable, organization-scoped originals. Never send the composed front to this job.
+                garment = slot.sourceKey();
+                archive.read(org, garment);
+            } else if (slot.sourceKey() != null) {
                 if (!sources.contains(slot.sourceKey())) throw conflict("上架图片与已确认的版型不一致，请重新套版");
                 garment = slot.sourceKey();
             }
@@ -416,7 +421,8 @@ public class ProductMainImageStyleService {
         if (PRINT_COMPOSITION.equals(size)) return gateway.generatePrintListingMockup(prompt, attemptId, model, references.getFirst());
         if (size.startsWith(ProductPrintImagePlan.POSTER_PREFIX)) {
             ModelConfigService.requireCapturePrintModel(model);
-            size = size.substring(ProductPrintImagePlan.POSTER_PREFIX.length());
+            size = size.substring(size.startsWith(ProductPrintImagePlan.BLANK_BACK_PREFIX)
+                    ? ProductPrintImagePlan.BLANK_BACK_PREFIX.length() : ProductPrintImagePlan.POSTER_PREFIX.length());
         }
         return gateway.generateMainImagePoster(prompt, attemptId, model, references, size);
     }
@@ -507,11 +513,7 @@ public class ProductMainImageStyleService {
                 workflow.getId(), workflow.getOrganizationId());
     }
     private List<Map<String, Object>> currentJobs(ProductPublishWorkflow workflow, List<Map<String, Object>> slots) {
-        return jobs(workflow).stream().filter(job -> {
-            int index = ((Number) job.get("sort_order")).intValue();
-            return index >= 0 && index < slots.size()
-                    && ProductMainImageStylePolicy.fingerprint(slots.get(index), json).equals(job.get("template_fingerprint"));
-        }).toList();
+        return ProductMainImageAssets.jobsInCurrentOrder(slots, jobs(workflow), json);
     }
     private Map<String, Object> request(ProductPublishWorkflow workflow) {
         return json.readValue(workflow.getRequestJson(), new TypeReference<Map<String, Object>>() {});

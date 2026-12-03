@@ -63,6 +63,25 @@ class ProductMainImageStyleServiceTest {
         assertEquals(1,service.progress(workflow).processedImages());
         verifyNoInteractions(gateway,models,downloader);
     }
+    @Test void removalOfEarlierImageReusesMovedResultAndResumesItsOriginalOperation() {
+        var deleted = new LinkedHashMap<>(slot);
+        deleted.put("imageId", "other-image-with-identical-bytes");
+        var oldJob = new LinkedHashMap<>(job);
+        oldJob.put("id", "removed-result");
+        oldJob.put("template_fingerprint", ProductMainImageStylePolicy.fingerprint(deleted, json));
+        job.put("sort_order", 1);
+        when(db.queryForList(anyString(), eq("workflow"), eq("org"))).thenReturn(List.of(oldJob, job));
+        assertTrue(service.ensureReady(workflow, capture));
+        assertEquals(List.of("/api/v1/product-main-image-results/" + job.get("id")), service.progress(workflow).imageUrls());
+
+        job.put("status", "SUBMITTING");
+        job.put("updated_at", java.sql.Timestamp.from(java.time.Instant.now()));
+        when(gateway.operation((String) job.get("id"))).thenReturn(new CommerceDesignImageGateway.Operation("RUNNING", true, 0, null, null));
+        assertFalse(service.ensureReady(workflow, capture));
+        verify(gateway).operation((String) job.get("id"));
+        verify(db, never()).update(contains("INSERT"), any(Object[].class));
+        verifyNoMoreInteractions(gateway);
+    }
     @Test void listedPrintStartsOneCompositionAndReusesItsArchivedImageForAnotherShop() {
         String direct = json.writeValueAsString(Map.of("executionMode", "LIVE", "printDirectListing", true));
         when(workflow.getCaptureId()).thenReturn("capture");
@@ -170,6 +189,38 @@ class ProductMainImageStyleServiceTest {
                 "printDirectListing", true, ProductPrintImagePlan.SNAPSHOT, new ProductPrintImagePlan("并发测试", slots))));
         when(db.queryForList(contains("AND id IN"), any(Object[].class))).thenReturn(rows);
         return rows;
+    }
+
+    @Test void plainBackPosterSubmitsOnlyTheBlankGarmentAndBackTemplateToTheImageModel() {
+        var back = new ProductPrintImagePlan.Slot("主图 3", List.of(), ProductMainImageStylePolicy.blankBackPrompt(Map.of()),
+                "PRINT_BACK_1024x1024", "plain-back-original", "frozen-clean-A10");
+        var plan = new ProductPrintImagePlan("SWEET A10", List.of(back));
+        when(workflow.getCaptureId()).thenReturn("capture");
+        when(workflow.getRequestJson()).thenReturn(json.writeValueAsString(Map.of("executionMode", "LIVE",
+                "printDirectListing", true, ProductPrintImagePlan.SNAPSHOT, plan)));
+        var rows = new ArrayList<Map<String,Object>>();
+        var model = image26();
+        when(models.requireCapturePrintConnection("org")).thenReturn(model);
+        when(models.capturePrintConnectionById("org", model.id())).thenReturn(Optional.of(model));
+        var clean = new CommerceDesignImageGateway.Reference("image/png", "Y2xlYW4=");
+        var rear = new CommerceDesignImageGateway.Reference("image/png", "YmFjaw==");
+        when(archive.read("org", back.sourceKey())).thenReturn(clean);
+        when(archive.read("org", back.referenceKey())).thenReturn(rear);
+        when(db.queryForList(contains("AND id IN"), any(Object[].class))).thenReturn(rows);
+        when(db.update(contains("INSERT IGNORE INTO product_main_image_jobs"), any(Object[].class))).thenAnswer(call -> {
+            assertEquals(back.sourceKey(), call.getArgument(6, String.class));
+            assertEquals(back.referenceKey(), call.getArgument(7, String.class));
+            assertEquals("PREPARED", call.getArgument(12, String.class));
+            rows.add(Map.of("id", plan.jobId(capture, 0, json), "status", "PREPARED", "attempt_count", 0,
+                    "source_key", back.sourceKey(), "reference_key", back.referenceKey(), "size", back.size(),
+                    "prompt", back.prompt(), "model_config_id", model.id()));
+            return 1;
+        });
+        when(db.update(contains("status='SUBMITTING'"), any(Object[].class))).thenReturn(1);
+        assertFalse(service.ensureReady(workflow, capture));
+        verify(gateway).generateMainImagePoster(back.prompt(), plan.jobId(capture, 0, json), model,
+                List.of(clean, rear), "1024x1024");
+        verifyNoInteractions(images, downloader);
     }
 
     @Test void originalOnlyTemplateCopiesArchivedReferenceWithoutProductSourceOrAnyModel() {

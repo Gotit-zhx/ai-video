@@ -105,6 +105,19 @@ class ProductMainImageStylePolicyTest {
         assertTrue(prompt.contains("不修改实际SKU"));
         assertFalse(prompt.contains("款式、结构、颜色、材质"));
     }
+    @Test void blankBackColorDisplaysKeepTheDistinctTemplateFabricColors() {
+        var analysis = colorAnalysis();
+        analysis.put("blankBackRegions", List.of(0, 1, 2, 3, 4, 5));
+        assertTrue(ProductMainImageStylePolicy.blankBackOnly(analysis));
+        String prompt = ProductMainImageStylePolicy.blankBackPrompt(analysis);
+        assertTrue(prompt.contains("#AC0825"));
+        assertTrue(prompt.contains("#EEE3CB"));
+        assertTrue(prompt.contains("每一件后背均为无印花"));
+        assertFalse(prompt.contains("{{product}}"));
+        analysis.put("blankBackRegions", List.of(0, 0, 0, 0, 0, 0));
+        assertThrows(BusinessException.class, () -> ProductMainImageStylePolicy.blankBackOnly(analysis));
+    }
+
     @Test void oldTemplatesReadReferenceColorsWhileExplicitSingleProductModeKeepsItsColor() {
         assertTrue(ProductMainImageStylePolicy.prompt("Black shirt",analysis()).contains("直接从图片2识别"));
         var value = analysis();value.put("colorwayMode","SOURCE_PRODUCT");value.put("colorways",List.of());

@@ -23,11 +23,15 @@
   const bulkStatus = document.querySelector('#product-bulk-main-style-status');
   const labels = {READY: '已就绪', ANALYZING: '提取中', PENDING: '排队中', QUEUED: '排队中', FAILED: '提取失败'};
   let rows = [], selectedId = '', files = [], busy = false, requestKey = '', generation = 0, timer, bulkRevision = 0, detailSignature = '';
-  let uploadRequest, uploadTimer, uploadState;
+  let uploadRequest, uploadTimer, uploadState, refreshRevision = 0;
   let captureScope = null;
   let captureTemplateId = '', bulkRows = [], copyKey = '';
-  const editorEndpoint = (path = '') => endpoint + path
-    + (captureTemplateId ? `?captureTemplateId=${encodeURIComponent(captureTemplateId)}` : '');
+  const editorEndpoint = (path = '', archiveIfEmpty = false) => {
+    const query = [];
+    if (captureTemplateId) query.push(`captureTemplateId=${encodeURIComponent(captureTemplateId)}`);
+    if (archiveIfEmpty) query.push('archiveIfEmpty=true');
+    return endpoint + path + (query.length ? '?' + query.join('&') : '');
+  };
 
   const promptDrafts = new Map();
   const isAnalyzing = row => row.images.some(image => ['PENDING', 'QUEUED', 'ANALYZING'].includes(image.status));
@@ -111,7 +115,8 @@
         return `<article class="main-style-image-row" data-image-id="${esc(image.id)}">
           <div><div class="main-style-reference"><img src="${esc(image.imageUrl)}" alt="第${index + 1}张参考海报">
           ${(analysis.productRegions || []).map(region => `<span class="main-style-region" style="left:${region.x * 100}%;top:${region.y * 100}%;width:${region.width * 100}%;height:${region.height * 100}%" title="识别的商品区域"></span>`).join('')}</div>
-          <div class="main-style-image-caption"><b>${String(index + 1).padStart(2, '0')}</b><span>${image.width} × ${image.height}</span><span>${preservesOriginal(image) ? '原样保留' : labels[image.status] || esc(image.status)}</span></div></div>
+          <div class="main-style-image-caption"><b>${String(index + 1).padStart(2, '0')}</b><span>${image.width} × ${image.height}</span><span>${preservesOriginal(image) ? '原样保留' : labels[image.status] || esc(image.status)}</span>
+          ${canEdit() ? `<button type="button" data-style-action="delete-image" title="删除第 ${index + 1} 张图片">删除此图</button>` : ''}</div></div>
           <div class="main-style-analysis">${preservesOriginal(image)
             ? `<strong>原样保留</strong><dl><dt>图片内容</dt><dd>${esc(analysis.productDescription)}</dd><dt>海报布局</dt><dd>${esc(analysis.layout)}</dd></dl>`
             : image.status === 'READY' ? `<dl><dt>产品主体</dt><dd>${esc(analysis.productDescription)}</dd><dt>海报布局</dt><dd>${esc(analysis.layout)}</dd><dt>配色与文字</dt><dd>${esc(analysis.palette)}<br>${esc(analysis.typography)}</dd></dl>
@@ -124,20 +129,20 @@
   }
 
   async function refresh({quiet = false} = {}) {
-    const ticket = generation, org = currentUser?.organizationId;
+    const ticket = generation, revision = ++refreshRevision, org = currentUser?.organizationId;
     clearTimeout(timer);
     if (captureScope && !captureScope.exists()) { render(); return; }
     try {
       if (!quiet) notify('正在读取模板…');
       const response = await api(editorEndpoint());
-      if (ticket !== generation || currentUser?.organizationId !== org) return;
+      if (ticket !== generation || revision !== refreshRevision || currentUser?.organizationId !== org) return;
       rows = response.data;
       render();
       const active = rows.filter(isAnalyzing);
       notify(active.length ? `${active.length} 套模板正在自动提取` : '');
-    } catch (failure) { if (ticket === generation) notify(failure.message); }
+    } catch (failure) { if (ticket === generation && revision === refreshRevision) notify(failure.message); }
     finally {
-      if (ticket === generation && !root.hidden && currentUser?.organizationId === org && rows.some(isAnalyzing))
+      if (ticket === generation && revision === refreshRevision && !root.hidden && currentUser?.organizationId === org && rows.some(isAnalyzing))
         timer = setTimeout(() => refresh({quiet: true}), 3000);
     }
   }
@@ -355,6 +360,23 @@
         const url = URL.createObjectURL(new Blob([JSON.stringify(row, null, 2)], {type: 'application/json'}));
         const link = document.createElement('a'); link.href = url; link.download = `${row.name.replace(/[\\/:*?"<>|]/g, '_')}-提示词.json`; link.click();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
+      } else if (action === 'delete-image') {
+        if (!canEdit()) return;
+        const row = rows.find(row => row.id === id);
+        const imageId = imageRow.dataset.imageId;
+        const index = row?.images.findIndex(image => image.id === imageId) ?? -1;
+        if (index < 0) return;
+        const last = row.images.length === 1;
+        const message = last ? '删除最后一张图片并归档这套风格模板？'
+          : `删除第 ${index + 1} 张图片？后续任务将跳过这张图。`;
+        if (!window.confirm(message)) return;
+        const response = await api(editorEndpoint(`/${encodeURIComponent(id)}/images/${encodeURIComponent(imageId)}`, last), {method: 'DELETE'});
+        if (ticket !== generation) return;
+        promptDrafts.delete(imageId);
+        rows = response.data.status === 'ARCHIVED' ? rows.filter(row => row.id !== id)
+          : rows.map(row => row.id === id ? response.data : row);
+        render();
+        await refresh({quiet: true});
       } else if (action === 'archive') {
         if (!window.confirm('归档此模板？尚未完成的关联上传将停止生成。')) return;
         await api(editorEndpoint(`/${encodeURIComponent(id)}`), {method: 'DELETE'});

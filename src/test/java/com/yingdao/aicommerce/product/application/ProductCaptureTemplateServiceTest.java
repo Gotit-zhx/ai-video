@@ -22,6 +22,28 @@ class ProductCaptureTemplateServiceTest {
                 "22222222-2222-2222-2222-222222222222"," 正面 ",IMAGE,List.of(new ProductCaptureTemplateService.Color(
                 "33333333-3333-3333-3333-333333333333"," 本白 ",hex," wh "))," a01 ")));
     }
+    @Test void blankBackUsesFrozenBaseOrResolvesTheSameLegacyStyleByIdAndCode() {
+        var db = mock(JdbcTemplate.class);
+        var json = new ObjectMapper();
+        var service = new ProductCaptureTemplateService(db, mock(CommerceImageArchive.class), json);
+        var selected = new ProductCaptureTemplateService.VariantView("fit-2", "圆领", null, null, null,
+                List.of(), "A10", List.of());
+        for (String id : List.of("saved-original", "other-fit", "matching-fit"))
+            when(db.queryForList(contains("FROM product_capture_template_images"), eq("org"), eq(id)))
+                    .thenReturn(List.of(Map.of("storage_key", id + "-key", "id", id, "width", 100, "height", 100)));
+        var variants = List.of(new ProductCaptureTemplateService.Variant("fit-1", "圆领", "other-fit", List.of(), "A11"),
+                new ProductCaptureTemplateService.Variant("fit-2", "圆领", "matching-fit", List.of(), "A10"));
+        when(db.queryForList(contains("FROM product_capture_templates"), eq("org"), eq("template"))).thenReturn(
+                List.of(Map.of("id", "template", "version", 1, "content_json", json.writeValueAsString(variants))));
+        assertEquals("saved-original-key", service.blankStyleSource("template", "org", selected, "saved-original"));
+        verify(db, never()).queryForList(contains("FROM product_capture_templates"), eq("org"), eq("template"));
+        assertEquals("matching-fit-key", service.blankStyleSource("template", "org", selected, ""));
+        assertThrows(BusinessException.class, () -> service.blankStyleSource("template", "different-org", selected, "saved-original"));
+        var changed = new ProductCaptureTemplateService.VariantView("fit-2", "圆领", null, null, null,
+                List.of(), "A55", List.of());
+        assertThrows(BusinessException.class, () -> service.blankStyleSource("template", "org", changed, ""));
+    }
+
     @Test void trimsInputsAndNormalizesShortHexWithoutTrustingClientUrls() {
         var value=ProductCaptureTemplateService.normalize(input(0,"#abc"));
         assertEquals("纯棉 T 恤",value.name());assertEquals("正面",value.description());

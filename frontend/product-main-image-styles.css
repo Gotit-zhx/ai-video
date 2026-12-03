@@ -30,7 +30,7 @@
 .main-style-reference { position:relative; line-height:0; width:100%; background:var(--surface-soft); }
 .main-style-reference>img { width:100%; height:auto; display:block; }
 .main-style-region { position:absolute; border:2px solid #338761; pointer-events:none; box-sizing:border-box; background:rgba(46,140,98,.06); }
-.main-style-image-caption { display:flex; justify-content:space-between; gap:6px; padding-top:10px; }
+.main-style-image-caption { display:flex; align-items:center; flex-wrap:wrap; justify-content:space-between; gap:6px; padding-top:10px; }
 .main-style-image-caption b { color:var(--ink); }
 .main-style-analysis { min-width:0; font-size:13px; line-height:1.65; }
 .main-style-analysis dl { margin:0 0 12px; display:grid; grid-template-columns:86px minmax(0,1fr); gap:10px; }
