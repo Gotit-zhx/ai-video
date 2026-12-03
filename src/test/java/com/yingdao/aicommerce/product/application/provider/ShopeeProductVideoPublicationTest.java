@@ -126,7 +126,7 @@ class ShopeeProductVideoPublicationTest {
     }
 
     @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.CsvSource({"false,6", "true,6", "false,30"})
+    @org.junit.jupiter.params.provider.CsvSource({"false,6", "true,6", "false,30", "false,60"})
     void oneV2ItemGetsAllModelsBeforeFirstActivation(boolean useAiTitle, int skuCount) {
         ProductCapture capture = useAiTitle ? this.capture.forListing("", this.capture.getDescription(),
                 this.capture.getCurrency(), this.capture.getPriceMin(), this.capture.getBrandName()) : this.capture;
@@ -134,7 +134,7 @@ class ShopeeProductVideoPublicationTest {
         org.springframework.test.util.ReflectionTestUtils.setField(provider, "listingTitles", titles);
         if (useAiTitle) when(titles.generatePrintTitle(eq(capture), anyList(), eq("SHOPEE")))
                 .thenReturn("Women Printed Short Sleeve Crew Neck Tee");
-        var matrix = PrintSkuMatrix.create(capture, skuCount == 30);
+        var matrix = PrintSkuMatrix.create(capture, skuCount);
         var assets = matrix.imageAssets(capture);
         org.springframework.test.util.ReflectionTestUtils.setField(provider, "mainImageAssets", assets);
         when(skus.selectList(any())).thenReturn(matrix.skus());
@@ -147,8 +147,15 @@ class ShopeeProductVideoPublicationTest {
         var codes = matrix.sellerSkus();
         var remote = java.util.stream.IntStream.range(0, codes.size()).mapToObj(index -> Map.of(
                 "model_id", 100L + index, "tier_index", List.of(index / matrix.sizesPerColor(), index % matrix.sizesPerColor()), "model_sku", codes.get(index))).toList();
-        when(client.shopGet("/api/v2/product/get_model_list", connection, Map.of("item_id", 123456L)))
-                .thenReturn(Map.of("response", Map.of("model", remote)));
+        var modelQuery = when(client.shopGet("/api/v2/product/get_model_list", connection, Map.of("item_id", 123456L)));
+        if (skuCount > 50) {
+            modelQuery.thenReturn(Map.of("response", Map.of("model", remote.subList(0, 50))),
+                    Map.of("response", Map.of("model", remote)));
+            when(client.shopPost(eq("/api/v2/product/add_model"), eq(connection), anyMap()))
+                    .thenReturn(Map.of("response", Map.of()));
+        } else {
+            modelQuery.thenReturn(Map.of("response", Map.of("model", remote)));
+        }
         when(client.shopPost(eq("/api/v2/product/unlist_item"), eq(connection), anyMap())).thenReturn(
                 Map.of("response", Map.of("success_list", List.of(Map.of("item_id", 123456L, "unlist", false)))));
         when(client.shopGet("/api/v2/product/get_item_base_info", connection, Map.of("item_id_list", 123456L)))
@@ -169,11 +176,24 @@ class ShopeeProductVideoPublicationTest {
         if (useAiTitle) assertThat(created.getValue()).containsEntry("item_name", "Women Printed Short Sleeve Crew Neck Tee");
         else verifyNoInteractions(titles);
         calls.verify(client).shopPost(eq("/api/v2/product/init_tier_variation"), eq(connection), variations.capture());
+        @SuppressWarnings("unchecked") ArgumentCaptor<Map<String, Object>> additions = ArgumentCaptor.forClass(Map.class);
+        if (skuCount > 50) {
+            calls.verify(client).shopGet("/api/v2/product/get_model_list", connection, Map.of("item_id", 123456L));
+            calls.verify(client).shopPost(eq("/api/v2/product/add_model"), eq(connection), additions.capture());
+        }
         calls.verify(client).shopGet("/api/v2/product/get_model_list", connection, Map.of("item_id", 123456L));
         calls.verify(client).shopPost(eq("/api/v2/product/unlist_item"), eq(connection), anyMap());
         verify(client, times(1)).shopPost(eq("/api/v2/product/add_item"), eq(connection), anyMap());
         assertThat(variations.getValue()).containsEntry("item_id", 123456L);
-        var models = (List<?>) variations.getValue().get("model");
+        var tiers = new ObjectMapper().convertValue(variations.getValue().get("standardise_tier_variation"),
+                new tools.jackson.core.type.TypeReference<List<Map<String,Object>>>() {});
+        assertThat(tiers.stream().map(t -> t.get("variation_name")).toList())
+                .containsExactly(skuCount == 60 ? "Style" : "Color", "Size");
+        var options = (List<?>) tiers.getFirst().get("variation_option_list");
+        assertThat(options.stream().map(o -> ((Map<?,?>) o).get("image_id")).distinct().toList())
+                .doesNotContainNull().hasSize(skuCount / matrix.sizesPerColor());
+        var models = new java.util.ArrayList<Object>((List<?>) variations.getValue().get("model"));
+        if (skuCount > 50) models.addAll((List<?>) additions.getValue().get("model_list"));
         assertThat(models.stream().map(model -> String.valueOf(((Map<?, ?>) model).get("model_sku"))).toList())
                 .containsExactlyElementsOf(codes);
         for (Object raw : models) {

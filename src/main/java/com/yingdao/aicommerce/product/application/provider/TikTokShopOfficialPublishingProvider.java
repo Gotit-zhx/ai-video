@@ -622,7 +622,7 @@ public class TikTokShopOfficialPublishingProvider implements ProductPublishingPr
             if (normalized.isEmpty()) normalized = customSalesAttributes(sku);
             salesMatrix.add(normalized);
         }
-        if (!hasExplicitSalesMapping) orderSourceSalesDimensions(salesMatrix);
+        if (!hasExplicitSalesMapping) orderSourceSalesDimensions(salesMatrix, ProductPrintProductionService.directListing(request));
         validateSalesAttributeMatrix(values, salesMatrix);
         attachAttributeImages(values, salesMatrix, attributeImageBySkuKey);
         List<Map<String, Object>> result = new ArrayList<>();
@@ -730,24 +730,19 @@ public class TikTokShopOfficialPublishingProvider implements ProductPublishingPr
         }
     }
 
-    private void orderSourceSalesDimensions(List<List<Map<String, Object>>> matrix) {
+    private void orderSourceSalesDimensions(List<List<Map<String, Object>>> matrix, boolean printListing) {
         if (matrix.isEmpty() || matrix.getFirst().isEmpty()) return;
         // MySQL JSON objects do not preserve the source variant order. TikTok attaches
         // variant images to the first sales dimension, so color must precede size.
         List<Map<String, Object>> primary = new ArrayList<>(matrix.getFirst());
-        primary.sort(java.util.Comparator.comparingInt(attribute -> isColorDimension(attribute) ? 0 : 1));
+        primary.sort(java.util.Comparator.comparingInt(attribute ->
+                com.yingdao.aicommerce.product.application.CommerceSourceColorResolver.salesDimensionOrder(
+                        String.valueOf(attribute.getOrDefault("name", "")), printListing)));
         Map<String, Integer> order = new LinkedHashMap<>();
         for (int index = 0; index < primary.size(); index++) order.put(salesAttributeIdentity(primary.get(index)), index);
         for (List<Map<String, Object>> row : matrix) {
             if (!row.isEmpty()) row.sort(java.util.Comparator.comparingInt(attribute -> order.getOrDefault(salesAttributeIdentity(attribute), Integer.MAX_VALUE)));
         }
-    }
-
-    private boolean isColorDimension(Map<String, Object> attribute) {
-        String name = String.valueOf(attribute.getOrDefault("name", ""));
-        return Set.of("color", "colour", "colors", "colours", "warna", "颜色", "顏色", "色")
-                .contains(java.text.Normalizer.normalize(name, java.text.Normalizer.Form.NFKC)
-                        .trim().toLowerCase(Locale.ROOT));
     }
 
     private void validateSalesAttributeMatrix(List<ProductCaptureSku> skus,

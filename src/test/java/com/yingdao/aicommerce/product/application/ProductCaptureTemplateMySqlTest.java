@@ -145,6 +145,37 @@ class ProductCaptureTemplateMySqlTest {
         assertEquals(colors, restored.colors());
     }
 
+    @Test void editsMultipleStylesWithoutLosingColorSizesAndKeepsThePublishedVersionAvailable() {
+        String id = UUID.randomUUID().toString(), image = upload();
+        var first = value(0,"斜肩",image).variants().getFirst();
+        var medium = new ProductCaptureTemplateService.Size(UUID.randomUUID().toString(),"M","M",null,null,null,null);
+        var black = new ProductCaptureTemplateService.Color(UUID.randomUUID().toString(),"Black","#000000","BK",List.of(medium));
+        var second = new ProductCaptureTemplateService.Variant(UUID.randomUUID().toString(),"圆领",image,List.of(black),"B02");
+        var saved = service.save(id, new ProductCaptureTemplateService.Save(0,"款式","",List.of(first,second)),owner);
+        var oldColor = new ProductCaptureTemplateService.Color(black.id(),black.name(),black.hex(),black.colorCode());
+        var edited = new ProductCaptureTemplateService.Variant(second.id(),"常规圆领",image,List.of(oldColor),"B02");
+        saved = service.save(id, new ProductCaptureTemplateService.Save(saved.version(),"款式","",List.of(first,edited)),owner);
+        var persisted = saved.variants().get(1);
+        assertEquals("常规圆领",persisted.name());
+        assertEquals(List.of(medium),persisted.colors().getFirst().sizes());
+        var partial = new ProductCaptureTemplateService.Variant(UUID.randomUUID().toString(),"",null,List.of(),"");
+        var draft = service.save(id,new ProductCaptureTemplateService.Save(saved.version(),"下一版","",List.of(first,edited,partial),true),owner);
+        assertEquals(3,draft.variants().size());
+        var available = service.requirePrintBase(id,owner);
+        assertEquals(draft.version(),available.version());
+        assertFalse(available.draft());
+        assertEquals(saved.variants(),available.variants());
+        assertEquals("款式",available.name());
+        var oldEditor = new ProductCaptureTemplateService.Save(draft.version(),"款式","",List.of(first));
+        assertEquals(HttpStatus.CONFLICT, assertThrows(BusinessException.class, () -> service.save(id,oldEditor,owner)).getStatus());
+        assertEquals(3,service.get(id,owner).variants().size());
+        var remove = new ProductCaptureTemplateService.Save(draft.version(),"款式","",List.of(first), false,
+                List.of(edited.id(), partial.id()));
+        var reduced = service.save(id,remove,owner);
+        assertEquals(1,reduced.variants().size());
+        assertEquals(reduced,service.save(id,remove,owner));
+    }
+
     @Test void savesPartialDraftsWithoutReplacingTheLastUsableStyle() {
         String id = UUID.randomUUID().toString();
         var partial = new ProductCaptureTemplateService.Variant(UUID.randomUUID().toString(), "", null, List.of(), "A");

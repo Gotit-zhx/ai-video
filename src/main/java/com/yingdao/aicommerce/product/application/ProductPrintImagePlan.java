@@ -40,11 +40,18 @@ record ProductPrintImagePlan(String name, List<Slot> slots) {
 
     private record Offer(ProductCaptureSku sku, Map<String, Object> attributes, String color, String size) {}
 
-    record Slot(String label, List<Variant> variants, String prompt, String size, String referenceKey) {
+    record Slot(String label, List<Variant> variants, String prompt, String size, String referenceKey,
+                @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String sourceKey) {
+        Slot(String label, List<Variant> variants, String prompt, String size, String referenceKey) {
+            this(label, variants, prompt, size, referenceKey, null);
+        }
+
         boolean original() { return "ORIGINAL".equals(size); }
 
         String fingerprint(ObjectMapper json) {
-            return CommerceImageArchive.sha(json.writeValueAsBytes(List.of(prompt, size, Objects.toString(referenceKey, ""))));
+            var inputs = new ArrayList<>(List.of(prompt, size, Objects.toString(referenceKey, "")));
+            if (sourceKey != null) inputs.add(sourceKey);
+            return CommerceImageArchive.sha(json.writeValueAsBytes(inputs));
         }
 
         String jobId(String org, String capture, int index, ObjectMapper json) {
@@ -80,6 +87,11 @@ record ProductPrintImagePlan(String name, List<Slot> slots) {
             slots.sort(Comparator.comparing(Slot::original));
         }
         var capture = detail.capture();
+        var compositions = ProductPrintProductionService.PrintComposition.read(capture, json);
+        if (!compositions.isEmpty()) {
+            appendMultiStyleSlots(slots, detail, compositions, json);
+            return new ProductPrintImagePlan(name, List.copyOf(slots));
+        }
         var suffixes = ProductPrintSkuSuffixes.read(capture, json, ProductPrintProductionService.skuSuffix(capture, json));
         String override = suffixes.byColor() == null ? "" : styleOverride;
         boolean styleFirst = !override.isEmpty() && ProductPrintProductionService.styleFirstSku(capture, json);
@@ -128,6 +140,39 @@ record ProductPrintImagePlan(String name, List<Slot> slots) {
             }
         }
         return new ProductPrintImagePlan(name, List.copyOf(slots));
+    }
+
+    private static void appendMultiStyleSlots(List<Slot> slots, ProductCaptureService.CaptureDetail detail,
+            List<ProductPrintProductionService.PrintComposition> compositions, ObjectMapper json) {
+        // A size chart or other preserved reference cannot serve as the first garment's cover.
+        if (slots.stream().allMatch(Slot::original)) {
+            var cover = compositions.getFirst();
+            slots.addFirst(new Slot(cover.style().name(), List.of(), "", "ORIGINAL", cover.storageKey(), cover.storageKey()));
+        }
+        // Keep the first cover and show each other garment before additional gallery images.
+        for (int i = 1; i < compositions.size(); i++) {
+            var composition = compositions.get(i);
+            slots.add(Math.min(i, slots.size()), new Slot(composition.style().name(), List.of(), "", "ORIGINAL",
+                    composition.storageKey(), composition.storageKey()));
+        }
+        var byOption = new LinkedHashMap<String, List<Variant>>();
+        for (var sku : detail.skus()) {
+            var attributes = attributes(sku, json);
+            String option = Objects.toString(attributes.get("Style"), "");
+            var variant = new Variant(sku.getSkuKey(), sku.getSellerSku(), option, ProductSkuNaming.dimension(attributes, false),
+                    attributes, null);
+            byOption.computeIfAbsent(option, ignored -> new ArrayList<>()).add(variant);
+        }
+        for (var composition : compositions) {
+            for (var color : composition.style().colors()) {
+                String option = ProductPrintProductionService.PrintComposition.option(composition.style(), color);
+                var variants = byOption.remove(option);
+                if (variants == null || variants.isEmpty()) throw bad("套版商品缺少版型颜色规格，请重新制作");
+                var tile = colorSlot(option, color.name(), color.hex(), List.copyOf(variants));
+                slots.add(new Slot(option, tile.variants(), tile.prompt(), tile.size(), null, composition.storageKey()));
+            }
+        }
+        if (!byOption.isEmpty()) throw bad("销售规格与已确认的版型不一致，请重新制作");
     }
 
     private static List<Variant> variantsForColor(ProductCapture capture, List<Offer> offers,
@@ -235,8 +280,9 @@ record ProductPrintImagePlan(String name, List<Slot> slots) {
 
     static Variant variant(ProductCaptureSku sku, ObjectMapper json) {
         var attributes = attributes(sku, json);
-        return new Variant(sku.getSkuKey(), sku.getSellerSku(), ProductSkuNaming.dimension(attributes, true),
-                ProductSkuNaming.dimension(attributes, false), null, null);
+        String color = ProductSkuNaming.dimension(attributes, true);
+        if (color.isEmpty()) color = Objects.toString(attributes.get("Style"), "");
+        return new Variant(sku.getSkuKey(), sku.getSellerSku(), color, ProductSkuNaming.dimension(attributes, false), null, null);
     }
 
     private static Map<String, Object> attributes(ProductCaptureSku sku, ObjectMapper json) {

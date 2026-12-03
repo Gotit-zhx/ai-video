@@ -76,7 +76,7 @@ class ProductCaptureTemplateServiceTest {
         if(second!=null)colors.add(new ProductCaptureTemplateService.Color(UUID.randomUUID().toString(),"黑色","#000",second));
         return new ProductCaptureTemplateService.Save(0,"t","",List.of(new ProductCaptureTemplateService.Variant(UUID.randomUUID().toString(),"圆领",IMAGE,colors,style)));
     }
-    @Test void requiresOneStyleAndRejectsMissingInvalidOrDuplicateCodes() {
+    @Test void requiresAtLeastOneStyleAndRejectsMissingInvalidOrDuplicateCodes() {
         for(String code:List.of("","A1","A001","01A","款式1"))
             assertThrows(BusinessException.class,()->ProductCaptureTemplateService.normalize(withCodes(code,"WH",null)));
         for(String code:List.of("","WH-1","white color","黑色","X".repeat(17)))
@@ -86,6 +86,22 @@ class ProductCaptureTemplateServiceTest {
         assertThrows(BusinessException.class,()->ProductCaptureTemplateService.normalize(withCodes("A01"," wh ","WH")));
         assertThrows(BusinessException.class,()->ProductCaptureTemplateService.normalize(new ProductCaptureTemplateService.Save(0,"t","",List.of())));
     }
+    @Test void permitsMultipleStylesWithSeparateBaseImagesAndReusableColorCodes() {
+        var first = input(0, "#abc").variants().getFirst();
+        String secondId = UUID.randomUUID().toString(), image = UUID.randomUUID().toString();
+        var second = new ProductCaptureTemplateService.Variant(secondId, "圆领", image, first.colors(), " b02 ");
+        var value = new ProductCaptureTemplateService.Save(0,"模板","",List.of(first,second));
+        var normalized = ProductCaptureTemplateService.normalize(value);
+        assertEquals(List.of("A01","B02"), normalized.variants().stream().map(ProductCaptureTemplateService.Variant::styleCode).toList());
+        assertEquals(List.of(IMAGE,image), normalized.variants().stream().map(ProductCaptureTemplateService.Variant::imageId).toList());
+        for (var duplicate : List.of(
+                new ProductCaptureTemplateService.Variant(secondId, first.name(), image, first.colors(), "B02"),
+                new ProductCaptureTemplateService.Variant(secondId, "圆领", image, first.colors(), "A01"))) {
+            assertThrows(BusinessException.class, () -> ProductCaptureTemplateService.normalize(
+                    new ProductCaptureTemplateService.Save(0,"模板","",List.of(first, duplicate))));
+        }
+    }
+
     @Test void preservesLeadingZeroCodesAndNormalizesCase() {
         var value=ProductCaptureTemplateService.normalize(withCodes(" a01 ","001"," bk "));
         assertEquals("A01",value.variants().getFirst().styleCode());

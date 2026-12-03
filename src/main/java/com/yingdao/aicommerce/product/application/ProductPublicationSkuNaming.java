@@ -43,6 +43,8 @@ public class ProductPublicationSkuNaming {
             throw new BusinessException(HttpStatus.BAD_REQUEST, "请先补全商品规格，再指定款式编码上传");
         String printSuffix = ProductPrintProductionService.skuSuffix(capture, json);
         if (!printSuffix.isEmpty()) {
+            if (!ProductPrintProductionService.PrintComposition.read(capture, json).isEmpty())
+                throw new BusinessException(HttpStatus.BAD_REQUEST, "多版型商品使用模板中各版型的款式编码");
             boolean styleFirst = ProductPrintProductionService.styleFirstSku(capture, json);
             var suffixes = ProductPrintSkuSuffixes.read(capture, json, printSuffix);
             return skus.stream().map(sku -> {

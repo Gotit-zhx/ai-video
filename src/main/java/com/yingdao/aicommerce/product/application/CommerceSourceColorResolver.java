@@ -33,6 +33,12 @@ public final class CommerceSourceColorResolver {
         return COLOR_DIMENSIONS.contains(normalize(name));
     }
 
+    /** The first marketplace variation owns the photo, even when MySQL reordered the JSON keys. */
+    public static int salesDimensionOrder(String name, boolean printListing) {
+        if (isColorDimension(name)) return 0;
+        return printListing && "style".equals(normalize(name)) ? 1 : 2;
+    }
+
     public static List<Color> resolve(ProductCaptureService.CaptureDetail detail) {
         Objects.requireNonNull(detail, "缺少来源商品");
         Objects.requireNonNull(detail.capture(), "缺少来源商品");

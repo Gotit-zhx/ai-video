@@ -329,43 +329,63 @@ public class ProductMainImageStyleService {
                                   List<Map<String, Object>> jobs) {
         String org = workflow.getOrganizationId();
         boolean generate = plan.slots().stream().anyMatch(slot -> !slot.original());
-        String source = generate ? printGuide(workflow, capture) : null;
+        var compositions = ProductPrintProductionService.PrintComposition.read(capture, json);
+        String source = generate || !compositions.isEmpty() ? printGuide(workflow, capture, compositions) : null;
+        var sources = compositions.stream().map(ProductPrintProductionService.PrintComposition::storageKey)
+                .collect(java.util.stream.Collectors.toSet());
         String modelId = generate ? models.requireCapturePrintConnection(org).id() : "";
         for (int index = 0; index < plan.slots().size(); index++) {
             if (jobs.get(index) != null) continue;
             var slot = plan.slots().get(index);
-            String reference = slot.referenceKey() == null ? source : slot.referenceKey();
+            String garment = source;
+            if (slot.sourceKey() != null) {
+                if (!sources.contains(slot.sourceKey())) throw conflict("上架图片与已确认的版型不一致，请重新套版");
+                garment = slot.sourceKey();
+            }
+            String reference = slot.referenceKey() == null ? garment : slot.referenceKey();
             if (slot.original()) archive.read(org, reference);
             db.update("""
                     INSERT IGNORE INTO product_main_image_jobs(id,organization_id,workflow_id,capture_id,sort_order,
                     source_key,reference_key,prompt,size,model_config_id,template_fingerprint,status,storage_key,updated_at)
                     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,NOW(6))
                     """, plan.jobId(capture, index, json), org, workflow.getId(), capture.getId(), index,
-                    slot.original() ? reference : source, reference, slot.prompt(), slot.size(),
+                    slot.original() ? reference : garment, reference, slot.prompt(), slot.size(),
                     slot.original() ? "" : modelId, slot.fingerprint(json), slot.original() ? "READY" : "PREPARED",
                     slot.original() ? reference : null);
         }
     }
 
-    private String printGuide(ProductPublishWorkflow workflow, ProductCapture capture) {
+    private String printGuide(ProductPublishWorkflow workflow, ProductCapture capture,
+                              List<ProductPrintProductionService.PrintComposition> compositions) {
         String org = workflow.getOrganizationId();
         if (!org.equals(capture.getOrganizationId()) || ProductPrintProductionService.templateId(capture, json).isEmpty())
             throw conflict("当前商品没有已确认的印花套版");
-        var main = images.selectList(new LambdaQueryWrapper<ProductCaptureImage>()
-                        .eq(ProductCaptureImage::getOrganizationId, org).eq(ProductCaptureImage::getCaptureId, capture.getId())
-                        .eq(ProductCaptureImage::getRoleName, "MAIN").orderByAsc(ProductCaptureImage::getSortOrder))
-                .stream().findFirst().orElseThrow(() -> conflict("商品缺少已确认的排版图"));
-        String source = json.readTree(Objects.toString(main.getSourceJson(), "{}")).path("commerceStorageKey").asText("");
-        if (!source.matches("[a-f0-9]{64}/[a-f0-9]{64}")
-                || !(CommercePublicationDrafts.PREFIX + source).equals(main.getProcessedUrl())) {
-            throw conflict("商品的排版图已变化，请回到采集链接重新排版");
+        var mains = images.selectList(new LambdaQueryWrapper<ProductCaptureImage>()
+                .eq(ProductCaptureImage::getOrganizationId, org).eq(ProductCaptureImage::getCaptureId, capture.getId())
+                .eq(ProductCaptureImage::getRoleName, "MAIN").orderByAsc(ProductCaptureImage::getSortOrder));
+        if (mains.isEmpty()) throw conflict("商品缺少已确认的排版图");
+        if (!compositions.isEmpty() && mains.size() != compositions.size()) throw conflict("商品排版图数量已变化，请重新套版");
+        String source = null;
+        int count = compositions.isEmpty() ? 1 : compositions.size();
+        for (int i = 0; i < count; i++) {
+            var main = mains.get(i);
+            var data = json.readTree(Objects.toString(main.getSourceJson(), "{}"));
+            String key = data.path("commerceStorageKey").asText("");
+            if (!key.matches("[a-f0-9]{64}/[a-f0-9]{64}") || !(CommercePublicationDrafts.PREFIX + key).equals(main.getProcessedUrl()))
+                throw conflict("商品的排版图已变化，请回到采集链接重新排版");
+            if (!compositions.isEmpty()) {
+                var comp = compositions.get(i);
+                if (!comp.storageKey().equals(key) || !comp.style().id().equals(data.path("printVariantId").asText("")))
+                    throw conflict("商品排版图与已确认的版型不一致，请重新套版");
+            }
+            if (i == 0) source = key;
         }
         return source;
     }
 
     private void preparePrint(ProductPublishWorkflow workflow, ProductCapture capture) {
         String org = workflow.getOrganizationId();
-        String source = printGuide(workflow, capture);
+        String source = printGuide(workflow, capture, List.of());
         var model = models.requireCapturePrintConnection(org);
         db.update("""
                 INSERT IGNORE INTO product_main_image_jobs(id,organization_id,workflow_id,capture_id,sort_order,

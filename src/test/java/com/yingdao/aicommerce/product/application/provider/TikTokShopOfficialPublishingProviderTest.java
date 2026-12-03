@@ -50,7 +50,7 @@ class TikTokShopOfficialPublishingProviderTest {
     }
 
     @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.CsvSource({"false,6", "true,6", "false,30"})
+    @org.junit.jupiter.params.provider.CsvSource({"false,6", "true,6", "false,30", "false,60"})
     void oneV2ProductSendsAndReadsBackAllSkusOnFirstListing(boolean useAiTitle, int skuCount) {
         var authorization = mock(ShopAuthorizationService.class);
         var client = mock(TikTokShopOfficialClient.class);
@@ -62,7 +62,7 @@ class TikTokShopOfficialPublishingProviderTest {
         var capture = useAiTitle ? seed.forListing("", seed.getDescription(), seed.getCurrency(), seed.getPriceMin(), seed.getBrandName()) : seed;
         var titles = mock(com.yingdao.aicommerce.product.application.ProductListingTitleService.class);
         org.springframework.test.util.ReflectionTestUtils.setField(provider, "listingTitles", titles);
-        var matrix = PrintSkuMatrix.create(capture, skuCount == 30);
+        var matrix = PrintSkuMatrix.create(capture, skuCount);
         var assets = matrix.imageAssets(capture);
         org.springframework.test.util.ReflectionTestUtils.setField(provider, "mainImageAssets", assets);
         var connection = connection("LOCAL", "PH");
@@ -110,12 +110,21 @@ class TikTokShopOfficialPublishingProviderTest {
         if (!useAiTitle) verifyNoInteractions(titles);
         assertThat(remote.get().stream().map(sku -> sku.get("seller_sku")).toList())
                 .containsExactlyElementsOf(matrix.sellerSkus());
+        var photosByOption = new java.util.LinkedHashMap<String, Object>();
         for (var sku : remote.get()) {
+            var sales = json.convertValue(sku.get("sales_attributes"), new tools.jackson.core.type.TypeReference<List<Map<String,Object>>>() {});
+            assertThat(sales.stream().map(a -> a.get("name")).toList())
+                    .containsExactly(skuCount == 60 ? "Style" : "Color", "Size");
+            var option = String.valueOf(sales.getFirst().get("value_name"));
+            Object photo = sales.getFirst().get("sku_img");
+            assertThat(photo).isNotNull();
+            assertThat(photosByOption.computeIfAbsent(option, ignored -> photo)).isEqualTo(photo);
             var price = (Map<?, ?>) sku.get("price");
             assertThat((String) price.get("amount")).isEqualTo("259.00");
             assertThat(price.get("currency")).isEqualTo("PHP");
             assertThat(sku.get("inventory")).isEqualTo(List.of(Map.of("warehouse_id", "warehouse-1", "quantity", 12)));
         }
+        assertThat(new java.util.HashSet<>(photosByOption.values())).hasSize(skuCount / matrix.sizesPerColor());
         assertThat(result.providerResponse()).containsEntry("skuCount", skuCount).containsEntry("attributeImageCount", (long) skuCount / matrix.sizesPerColor())
                 .containsEntry("verification", "CONFIRMED_BY_GET_PRODUCT");
         assertThat(((Map<?, ?>) result.providerResponse().get("remoteSkuIds")).size()).isEqualTo(skuCount);

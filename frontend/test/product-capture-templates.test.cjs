@@ -33,6 +33,9 @@ async function workspace(t, store, canEdit = true) {
   window.hasAnyPermission = () => canEdit;
   window.api = async (path, request) => {
     assert.match(path, /^\/api\/v1\/product-capture-templates/);
+    if (path.endsWith('/images') && request.method === 'POST') {
+      return {success:true, data:{id:'second-image', imageUrl:'/images/second', filename:'crew.png'}};
+    }
     if (request.method === 'PUT') {
       const body = JSON.parse(request.body);
       writes.push(body);
@@ -239,4 +242,76 @@ test('color size edits and copies preserve independent rows and legacy shared si
     [['M','M',104,60,40,21], ['M','M',105,60,40,21], ['M','M',104,60,40,21]]);
   const reopened = await workspace(t, store);
   assert.deepEqual(['black','red','gray'].map(id => chest(scope(reopened, id)).value), ['104','105','104']);
+});
+
+test('multiple styles independently keep base images, colors and sizes and share listing details across a reload', async t => {
+  const template = storedTemplate();
+  template.variants[0].sizes = [{id:'old-m', name:'M', sizeCode:'M', chestCm:102}];
+  const store = {template}, h = await workspace(t, store), win = h.document.defaultView;
+  const selectStyle = (page,index) => {
+    const picker = page.get('#ct-select-style');
+    picker.selectedIndex = index;
+    picker.dispatchEvent(new page.document.defaultView.Event('change', {bubbles:true}));
+  };
+  h.get('#ct-copy-style').click();
+  assert.equal(h.get('#ct-select-style').options.length,2);
+  assert.equal(h.get('#ct-select-style').selectedIndex,1);
+  assert.equal(h.get('#ct-product-image').hidden,true);
+  assert.equal(h.get('#ct-style-code').value,'');
+  h.input(h.get('#ct-variant-name'),'Crew neck');
+  h.input(h.get('#ct-style-code'),'B02');
+  h.input(h.get('#ct-colors .ct-size-row input[type=number]'),'112');
+  h.input(h.title(h.shopee),'Shared listing');
+  h.get('#ct-save').click();
+  await new Promise(setImmediate);
+  assert.equal(h.writes.at(-1).draft,true);
+  const files = [new win.File(['png'],'crew.png',{type:'image/png'})];
+  Object.defineProperty(h.get('#ct-image-input'),'files',{value:files, configurable:true});
+  h.get('#ct-image-input').dispatchEvent(new win.Event('change'));
+  await new Promise(setImmediate);
+  h.get('#ct-save').click();
+  await new Promise(setImmediate);
+  const saved = h.writes.at(-1);
+  assert.equal(saved.draft,false);
+  assert.deepEqual(saved.variants.map(s=>[s.styleCode,s.imageId,s.colors[0].sizes[0].chestCm]),
+    [['A01','image',102],['B02','second-image',112]]);
+  assert.notEqual(saved.variants[0].colors[0].sizes[0].id,saved.variants[1].colors[0].sizes[0].id);
+  assert.deepEqual(saved.variants[1].listingProfiles,[]);
+  assert.equal(saved.variants[0].listingProfiles[0].title,'Shared listing');
+
+  const reopened = await workspace(t,store);
+  selectStyle(reopened,1);
+  assert.equal(reopened.get('#ct-variant-name').value,'Crew neck');
+  assert.equal(reopened.title(reopened.shopee).value,'Shared listing');
+  selectStyle(reopened,0);
+  reopened.document.defaultView.confirm = () => true;
+  reopened.get('#ct-remove-style').click();
+  reopened.get('#ct-save').click();
+  await new Promise(setImmediate);
+  assert.deepEqual(reopened.writes[0].variants.map(s=>s.styleCode),['B02']);
+  assert.deepEqual(reopened.writes[0].removedVariantIds,[saved.variants[0].id]);
+  assert.equal(reopened.writes[0].variants[0].listingProfiles[0].title,'Shared listing');
+});
+
+test('read-only users can switch styles and new styles start with independent empty settings', async t => {
+  const template = storedTemplate(), second = structuredClone(template.variants[0]);
+  Object.assign(second,{id:'hood', name:'Hood',styleCode:'B02',listingProfiles:[]});
+  template.variants.push(second);
+  const reader = await workspace(t,{template},false);
+  assert.equal(reader.get('#ct-select-style').disabled,false);
+  reader.get('#ct-select-style').value = 'hood';
+  reader.get('#ct-select-style').dispatchEvent(new reader.document.defaultView.Event('change'));
+  assert.equal(reader.get('#ct-variant-name').value,'Hood');
+  assert.equal(reader.get('#ct-add-style').disabled,true);
+  const h = await workspace(t,{template});
+  h.get('#ct-add-style').click();
+  assert.equal(h.get('#ct-variant-name').value,'');
+  assert.equal(h.get('#ct-colors input[placeholder="颜色名称"]').value,'');
+  h.input(h.get('#ct-variant-name'),'SHIRT');
+  h.input(h.get('#ct-style-code'),'A01');
+  assert.equal(h.get('#ct-variant-name').getAttribute('aria-invalid'),'true');
+  assert.equal(h.get('#ct-style-code').getAttribute('aria-invalid'),'true');
+  h.get('#ct-save').click();
+  await new Promise(setImmediate);
+  assert.equal(h.writes.at(-1).draft,true);
 });

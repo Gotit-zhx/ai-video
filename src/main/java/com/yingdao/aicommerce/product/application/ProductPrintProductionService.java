@@ -39,7 +39,11 @@ public class ProductPrintProductionService {
     private static final String SKU_ORDER = "STYLE_COLOR_SIZE";
     private static final String SHARED_IMAGE_KEY = "printSharedColorImage";
 
-    public record Settings(String resultId, String templateId, Long templateVersion, boolean templateOnly) {
+    public record Settings(String resultId, String templateId, Long templateVersion, boolean templateOnly, List<String> variantIds) {
+        public Settings(String resultId, String templateId, Long templateVersion, boolean templateOnly) {
+            this(resultId, templateId, templateVersion, templateOnly, null);
+        }
+
         public Settings(String resultId, String templateId, Long templateVersion) {
             this(resultId, templateId, templateVersion, false);
         }
@@ -77,6 +81,11 @@ public class ProductPrintProductionService {
 
     @Transactional
     public Draft prepare(String sourceId, Settings settings, MultipartFile image, PlatformPrincipal user) {
+        return prepare(sourceId, settings, java.util.Collections.singletonList(image), user);
+    }
+
+    @Transactional
+    public Draft prepare(String sourceId, Settings settings, List<MultipartFile> images, PlatformPrincipal user) {
         if (user == null) throw new BusinessException(HttpStatus.UNAUTHORIZED, "请先登录");
         if (!user.permissionCodes().containsAll(List.of("product:edit", "product:publish"))) {
             throw new BusinessException(HttpStatus.FORBIDDEN, "缺少商品制作和上传权限");
@@ -89,26 +98,25 @@ public class ProductPrintProductionService {
             throw new BusinessException(HttpStatus.CONFLICT, "采集模板已有更新，请刷新后重新制作");
         }
         String templateId = template.id();
-        var variant = template.variants().getFirst();
-        String style = ProductPublicationSkuNaming.style(variant.styleCode());
+        var layouts = PrintLayout.select(template.variants(), settings.variantIds(), images);
+        var first = layouts.getFirst();
+        var variant = first.style();
+        boolean multi = layouts.size() > 1;
+        String style = variant.styleCode();
         var colors = variant.colors();
-        var sizes = ProductCaptureTemplateService.normalizeSizes(variant.sizes(), true);
-        var sizesByColor = new LinkedHashMap<ProductCaptureTemplateService.Color, List<ProductCaptureTemplateService.Size>>();
-        for (var color : colors) {
-            sizesByColor.put(color, color.sizes() == null ? sizes
-                    : ProductCaptureTemplateService.normalizeSizes(color.sizes(), true));
-        }
-        var profiles = ProductPrintListingProfile.normalize(variant.listingProfiles());
-        boolean templateOnly = settings.templateOnly() || !profiles.isEmpty();
+        var sizes = variant.sizes();
+        var profiles = ProductPrintListingProfile.normalize(template.variants().getFirst().listingProfiles());
+        boolean templateOnly = multi || settings.templateOnly() || !profiles.isEmpty();
         var sourceDetail = templateOnly ? null : captures.printSourceForProduction(sourceId, user);
         var source = templateOnly ? captures.getPrintSource(sourceId, user).capture() : sourceDetail.capture();
         var sourceSkus = templateOnly ? List.<ProductCaptureSku>of() : sourceDetail.skus();
         ProductPrintListingProfile primary = null;
         String description;
         if (templateOnly) {
-            if (template.draft() || style.isBlank() || colors.isEmpty())
+            if (template.draft() || layouts.stream().anyMatch(layout -> layout.style().styleCode().isBlank() || layout.style().colors().isEmpty()))
                 throw bad("请先保存采集模板的款式编码、底图和颜色");
-            if (colors.stream().map(color -> color.name().toUpperCase(Locale.ROOT)).distinct().count() != colors.size())
+            if (layouts.stream().anyMatch(layout -> layout.style().colors().stream()
+                    .map(color -> color.name().toUpperCase(Locale.ROOT)).distinct().count() != layout.style().colors().size()))
                 throw bad("采集模板的颜色名称不能重复");
             if (profiles.isEmpty()) throw bad("请在采集模板填写上架资料");
             var complete = profiles.stream().filter(profile -> profile.missing().isEmpty()).toList();
@@ -126,13 +134,26 @@ public class ProductPrintProductionService {
         } else {
             description = ProductListingTemplateService.sourceDescription(source, json);
         }
-        boolean hasSizes = sizesByColor.values().stream().anyMatch(group -> !group.isEmpty());
-        if (templateOnly && hasSizes) {
-            var unconfigured = sizesByColor.entrySet().stream().filter(entry -> entry.getValue().isEmpty())
-                    .map(entry -> entry.getKey().name()).toList();
-            if (!unconfigured.isEmpty()) throw bad("请在采集模板为这些颜色配置尺码：" + String.join("、", unconfigured));
+        if (multi) {
+            var labels = new HashSet<String>();
+            for (var layout : layouts) {
+                for (var color : layout.style().colors()) {
+                    String label = PrintComposition.option(layout.style(), color);
+                    if (!labels.add(label.toUpperCase(Locale.ROOT))) throw bad("版型和颜色组合名称重复：" + label);
+                }
+            }
         }
-        int skuCount = templateOnly ? sizesByColor.values().stream().mapToInt(group -> Math.max(group.size(), 1)).sum()
+        var options = layouts.stream().flatMap(layout -> layout.sizesByColor().entrySet().stream()).toList();
+        boolean hasSizes = options.stream().anyMatch(entry -> !entry.getValue().isEmpty());
+        if (templateOnly && hasSizes) {
+            for (var layout : layouts) {
+                if (layout.sizesByColor().values().stream().allMatch(List::isEmpty)) continue;
+                var unconfigured = layout.sizesByColor().entrySet().stream().filter(entry -> entry.getValue().isEmpty())
+                        .map(entry -> entry.getKey().name()).toList();
+                if (!unconfigured.isEmpty()) throw bad("请在采集模板为这些颜色配置尺码：" + String.join("、", unconfigured));
+            }
+        }
+        int skuCount = templateOnly ? options.stream().mapToInt(entry -> Math.max(entry.getValue().size(), 1)).sum()
                 : sourceSkus.size();
         if (templateOnly && skuCount > 500) throw bad("颜色与尺码组合不能超过 500 个 SKU");
         String title = templateOnly
@@ -141,20 +162,20 @@ public class ProductPrintProductionService {
                 : sourceSkus.stream().map(ProductCaptureSku::getPrice).min(Comparator.naturalOrder()).orElseThrow();
         BigDecimal priceMax = templateOnly ? primary.price()
                 : sourceSkus.stream().map(ProductCaptureSku::getPrice).max(Comparator.naturalOrder()).orElseThrow();
-        byte[] bytes = imageBytes(image);
-        String compositionHash = CommerceImageArchive.sha(bytes);
+        Object layoutIdentity = template.variants().size() == 1 ? first.hash()
+                : layouts.stream().map(layout -> List.of(layout.style().id(), layout.hash())).toList();
         String org = user.organizationId();
         String hash = CommerceImageArchive.sha(json.writeValueAsBytes(List.of(
                 templateOnly ? "template-listing" : "source-specs", user.userId(), sourceId, source.getId(), source.getVersion(), settings.resultId(), templateId,
-                template.version(), compositionHash, SKU_ORDER)));
+                template.version(), layoutIdentity, SKU_ORDER)));
         String key = KEY_PREFIX + hash;
         ProductCapture existing = captureMapper.selectOne(query(org, key));
         if (existing != null) {
-            return draftView(existing, CommercePublicationDrafts.PREFIX + archive.store(org, bytes).storageKey());
+            return draftView(existing, CommercePublicationDrafts.PREFIX + archive.store(org, first.png()).storageKey());
         }
 
-        var archived = archive.store(org, bytes);
-        String url = CommercePublicationDrafts.PREFIX + archived.storageKey();
+        var archived = layouts.stream().map(layout -> archive.store(org, layout.png())).toList();
+        String url = CommercePublicationDrafts.PREFIX + archived.getFirst().storageKey();
         var normalized = new LinkedHashMap<String, Object>(templateOnly ? Map.of() : sourceDetail.normalizedData());
         normalized.remove("images");
         normalized.remove("skus");
@@ -164,12 +185,14 @@ public class ProductPrintProductionService {
         normalized.put("originalDescription", description);
         normalized.put("priceMin", priceMin);
         normalized.put("priceMax", priceMax);
-        normalized.put("imageCompleteness", Map.of("complete", true, "expectedCount", 1, "capturedCount", 1,
-                "requiredSkuImageCount", 1, "coveredSkuImageCount", 1, "issues", List.of()));
+        normalized.put("imageCompleteness", Map.of("complete", true, "expectedCount", layouts.size(), "capturedCount", layouts.size(),
+                "requiredSkuImageCount", layouts.size(), "coveredSkuImageCount", layouts.size(), "issues", List.of()));
         if (templateOnly) normalized.put("skuCompleteness", Map.of("complete", true, "hasVariants", true,
                 "expectedCount", skuCount, "capturedCount", skuCount, "variantDimensionCount", hasSizes ? 2 : 1));
-        var measurements = measurementLines(sizesByColor);
-        var pattern = naming.printCompositionCode(org, settings.resultId(), compositionHash);
+        var measurements = layouts.stream().flatMap(layout -> measurementLines(layout.sizesByColor()).stream()
+                .map(line -> multi ? layout.style().name() + " · " + line : line)).toList();
+        var patterns = layouts.stream().map(layout -> naming.printCompositionCode(org, settings.resultId(), layout.hash())).toList();
+        var pattern = patterns.getFirst();
         String skuStyle = style.isEmpty() ? pattern.style() : style;
         var attributes = sourceSkus.stream()
                 .map(sku -> json.readValue(sku.getAttributesJson(), new TypeReference<Map<String, Object>>() {}))
@@ -185,6 +208,12 @@ public class ProductPrintProductionService {
                 SKU_SUFFIX_KEY, pattern.suffix(), "printSkuOrder", SKU_ORDER, SHARED_IMAGE_KEY, sharedColorImage,
                 "printCaptureId", sourceId, "printResultId", settings.resultId()));
         raw.put(ProductPrintSkuSuffixes.FIELD, suffixes.byColor());
+        var compositions = new ArrayList<PrintComposition>();
+        if (multi) {
+            for (int i = 0; i < layouts.size(); i++)
+                compositions.add(new PrintComposition(layouts.get(i).style(), archived.get(i).storageKey(), patterns.get(i).suffix()));
+            raw.put(PrintComposition.FIELD, compositions);
+        }
         if (templateOnly) {
             raw.put(ProductPrintListingProfile.PROFILES, profiles);
             raw.put(ProductPrintListingProfile.STYLE, new ProductCaptureTemplateService.VariantView(variant.id(), variant.name(),
@@ -205,16 +234,30 @@ public class ProductPrintProductionService {
             if (winner == null) throw duplicate;
             return draftView(winner, url);
         }
-        String originalUrl = url + "?original";
-        var main = new ProductCaptureImage(org, draft.getId(), originalUrl, "MAIN", title, 0, archived.mimeType(),
-                json.writeValueAsString(Map.of("commerceStorageKey", archived.storageKey())));
-        main.processed(url);
-        imageMapper.insert(main);
-        if (templateOnly) {
-            insertTemplateSkus(draft, sizesByColor, primary, skuStyle, suffixes, originalUrl);
-            return draftView(draft, url);
-        }
+        int skuIndex = 0;
         var used = new HashSet<String>();
+        var usedOptionSuffixes = new HashSet<String>();
+        for (int i = 0; i < layouts.size(); i++) {
+            var layout = layouts.get(i);
+            var asset = archived.get(i);
+            String layoutUrl = CommercePublicationDrafts.PREFIX + asset.storageKey();
+            String original = layoutUrl + (multi ? "?original&variant=" + layout.style().id() : "?original");
+            var imageData = new LinkedHashMap<String, String>();
+            imageData.put("commerceStorageKey", asset.storageKey());
+            if (multi) imageData.put("printVariantId", layout.style().id());
+            var main = new ProductCaptureImage(org, draft.getId(), original, "MAIN", multi ? layout.style().name() : title,
+                    i, asset.mimeType(), json.writeValueAsString(imageData));
+            main.processed(layoutUrl);
+            imageMapper.insert(main);
+            if (templateOnly) {
+                var layoutSuffixes = multi ? new ProductPrintSkuSuffixes(patterns.get(i).suffix(), Map.of())
+                        .withColors(layout.style().colors().stream().map(ProductPrintProductionService::templateColorKey).toList())
+                        .reserveOptions(usedOptionSuffixes) : suffixes;
+                skuIndex = insertTemplateSkus(draft, layout, primary, layoutSuffixes, original, used, skuIndex, multi, hasSizes);
+            }
+        }
+        if (templateOnly) return draftView(draft, url);
+        String originalUrl = url + "?original";
         for (int i = 0; i < skuCount; i++) {
             var sourceSku = sourceSkus.get(i);
             var color = sourceColors.get(i);
@@ -246,25 +289,25 @@ public class ProductPrintProductionService {
         return new Draft(capture.getId(), capture.getTitle(), capture.getStatus(), url, skus.size(), skus);
     }
 
-    private void insertTemplateSkus(ProductCapture draft,
-                                    Map<ProductCaptureTemplateService.Color, List<ProductCaptureTemplateService.Size>> sizesByColor,
-                                    ProductPrintListingProfile profile,
-                                    String style, ProductPrintSkuSuffixes suffixes, String imageUrl) {
-        var used = new HashSet<String>();
-        int index = 0;
-        for (var entry : sizesByColor.entrySet()) {
+    private int insertTemplateSkus(ProductCapture draft, PrintLayout layout, ProductPrintListingProfile profile,
+                                   ProductPrintSkuSuffixes suffixes, String imageUrl, HashSet<String> used, int index, boolean multi, boolean hasSizes) {
+        String style = layout.style().styleCode();
+        for (var entry : layout.sizesByColor().entrySet()) {
             var color = entry.getKey();
             String suffix = suffixes.forColor(color.colorCode(), color.name());
             var sizes = entry.getValue();
             var choices = sizes.isEmpty() ? java.util.Collections.<ProductCaptureTemplateService.Size>singletonList(null) : sizes;
             for (var size : choices) {
                 var attributes = new LinkedHashMap<String, Object>();
-                attributes.put("Color", color.name());
+                if (multi) attributes.put("Style", PrintComposition.option(layout.style(), color));
+                else attributes.put("Color", color.name());
                 String sizeCode = "NOSIZE";
                 if (size != null) {
                     String standard = ProductPrintImagePlan.standardSize(size.name());
                     sizeCode = standard.isEmpty() ? size.sizeCode() : standard;
                     attributes.put("Size", standard.isEmpty() ? size.name() : standard);
+                } else if (hasSizes) {
+                    attributes.put("Size", "One Size");
                 }
                 String sku = String.join("-", style, color.colorCode(), sizeCode, suffix);
                 if (!used.add(sku)) throw bad("采集模板的尺码编码重复，请检查尺码");
@@ -273,6 +316,60 @@ public class ProductPrintProductionService {
                         profile.price(), profile.price(), profile.stock(), imageUrl, "COMMERCE_GENERATED",
                         json.writeValueAsString(attributes), "{}", index++));
             }
+        }
+        return index;
+    }
+
+    record PrintComposition(ProductCaptureTemplateService.VariantView style, String storageKey, String skuSuffix) {
+        static final String FIELD = "printCompositions";
+
+        static String option(ProductCaptureTemplateService.VariantView style, ProductCaptureTemplateService.Color color) {
+            return style.name() + " · " + color.name();
+        }
+
+        static void validateOptionLength(ProductCapture capture, ObjectMapper json, String platform) {
+            int max = "SHOPEE".equals(platform) ? 20 : 50;
+            for (var composition : read(capture, json)) {
+                for (var color : composition.style().colors()) {
+                    String label = option(composition.style(), color);
+                    if (label.length() > max)
+                        throw bad(platform + " 的规格选项最多 " + max + " 个字符，请缩短版型或颜色名称：" + label);
+                }
+            }
+        }
+
+        static List<PrintComposition> read(ProductCapture capture, ObjectMapper json) {
+            if (templateId(capture, json).isEmpty()) return List.of();
+            var value = json.readTree(capture.getRawData()).get(FIELD);
+            return value == null ? List.of() : json.convertValue(value, new TypeReference<List<PrintComposition>>() {});
+        }
+    }
+
+    private record PrintLayout(ProductCaptureTemplateService.VariantView style, byte[] png, String hash,
+                               Map<ProductCaptureTemplateService.Color, List<ProductCaptureTemplateService.Size>> sizesByColor) {
+        static List<PrintLayout> select(List<ProductCaptureTemplateService.VariantView> variants, List<String> ids,
+                                        List<MultipartFile> images) {
+            if (variants.isEmpty()) throw bad("请先在模板中保存版型");
+            if (ids == null && variants.size() == 1) ids = List.of(variants.getFirst().id());
+            if (ids == null || ids.isEmpty() || images == null || ids.size() != images.size()
+                    || ids.size() > variants.size() || new HashSet<>(ids).size() != ids.size())
+                throw bad("请为每个选中的版型提交一张对应的套版图");
+            var files = new LinkedHashMap<String, MultipartFile>();
+            for (int i = 0; i < ids.size(); i++) files.put(ids.get(i), images.get(i));
+            var selected = new ArrayList<PrintLayout>();
+            for (var variant : variants) {
+                if (!files.containsKey(variant.id())) continue;
+                byte[] png = imageBytes(files.remove(variant.id()));
+                var sizes = ProductCaptureTemplateService.normalizeSizes(variant.sizes(), true);
+                var choices = new LinkedHashMap<ProductCaptureTemplateService.Color, List<ProductCaptureTemplateService.Size>>();
+                for (var color : variant.colors()) choices.put(color, color.sizes() == null ? sizes
+                        : ProductCaptureTemplateService.normalizeSizes(color.sizes(), true));
+                var snapshot = new ProductCaptureTemplateService.VariantView(variant.id(), variant.name(), null, null, null,
+                        variant.colors(), ProductPublicationSkuNaming.style(variant.styleCode()), sizes);
+                selected.add(new PrintLayout(snapshot, png, CommerceImageArchive.sha(png), choices));
+            }
+            if (!files.isEmpty()) throw bad("选中的版型已更改，请刷新模板后重试");
+            return List.copyOf(selected);
         }
     }
 

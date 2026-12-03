@@ -27,6 +27,9 @@
   let print = null;
   let base = null;
   let templates = [];
+  let activeVariant = null;
+  const selectedVariants = new Set();
+  const placements = new Map();
   let busy = false;
   let handoffId = null;
   let recent = [];
@@ -57,7 +60,11 @@
     get('upload').disabled = get('upload-files').disabled = busy || Boolean(preparation);
     get('upload-close').disabled = busy;
     get('produce').disabled = busy || Boolean(preparation) || templatesLoading
-      || canvas.hidden || canvas.dataset.preview !== 'composition';
+      || !selectedVariants.size || !base || !print || canvas.hidden || canvas.dataset.preview !== 'composition';
+    get('style').disabled = !templates.length || templatesLoading || Boolean(preparation);
+    get('variant-choices').disabled = templatesLoading || Boolean(preparation);
+    get('preview-variant').disabled = templatesLoading || Boolean(preparation) || !selectedVariants.size;
+    for (const name of [...Object.keys(positionDefaults), 'reset-position']) get(name).disabled = Boolean(preparation);
     get('refresh-results').disabled = busy || !capture;
     get('confirm-model').disabled = busy || !count || !historyReady;
     get('extract').disabled = busy || !count || !historyReady || !get('confirm-model').checked;
@@ -220,6 +227,10 @@
     failures.clear();
     selectedIds.clear();
     templates = [];
+    activeVariant = null;
+    selectedVariants.clear();
+    placements.clear();
+    get('variants').hidden = true;
     templatesLoading = historyReady = false;
     get('photo-count').textContent = '0';
     for (const name of ['source-images', 'style', 'results']) get(name).replaceChildren();
@@ -637,7 +648,7 @@
   }
 
   async function loadTemplates() {
-    if (templatesLoading) return;
+    if (templatesLoading || preparation) return;
     templatesLoading = true;
     updateActions();
     const source = capture;
@@ -658,44 +669,90 @@
         const editableItem = current.get(item.id);
         const latest = editableItem && (editableItem.version ?? 0) >= (item.version ?? 0) ? editableItem : item;
         const preview = latest.draft ? item : latest;
-        const variant = preview.variants?.[0];
-        if (!previewable.has(item.id) && imageUrl(variant?.image, true)) {
-          previewable.set(item.id, {...preview, version: latest.version,
-            variants: [{...variant, colors: latest.variants?.[0]?.colors || [],
-              sizes: latest.variants?.[0]?.sizes || []}]});
+        if (!previewable.has(item.id) && preview.variants?.some(variant => imageUrl(variant.image, true))) {
+          previewable.set(item.id, {...preview, version: latest.version});
         }
       }
       const previous = select.value;
-      const previousImage = templates.find(item => item.id === previous)?.variants[0].image;
+      const previousVariant = activeVariant;
       templates = [...previewable.values()];
       select.replaceChildren(new Option('选择款式', ''));
       for (const item of templates) {
         const variant = item.variants[0];
-        const code = variant.styleCode ? ` · ${variant.styleCode}` : '';
+        const code = item.variants.length > 1 ? ` · ${item.variants.length} 个版型` : variant.styleCode ? ` · ${variant.styleCode}` : '';
         const label = item.name || variant.name || '未命名款式';
         select.add(new Option(`${label}${code}${item.draft ? ' · 草稿' : ''}`, item.id));
       }
-      const selected = previewable.get(previous)?.variants[0];
+      const selected = previewable.get(previous);
       if (selected) select.value = previous;
       get('template-link').hidden = Boolean(templates.length);
       status('template-state', templates.length ? '' : '上传款式底图后即可套版。');
-      if (previous && selected?.image !== previousImage) {
-        if (selected) await loadStyleBase(selected, false);
-        else {
-          imageRevision++;
-          base = null;
-          showArtworkPreview();
+      if (previous) {
+        syncVariantControls(selected, false);
+        if (!base || activeVariant?.image !== previousVariant?.image || variantKey(activeVariant) !== variantKey(previousVariant)) {
+          await loadStyleBase(activeVariant);
         }
       }
     } catch {
       if (source === capture) status('template-state', '款式读取失败，重新打开此页后再试。', true);
     } finally {
       if (source === capture) {
-        select.disabled = !templates.length;
         templatesLoading = false;
         updateActions();
       }
     }
+  }
+
+  function variantKey(variant) {
+    return variant?.id || variant?.styleCode || variant?.image;
+  }
+
+  function variantName(variant) {
+    return [variant.name, variant.styleCode].filter(Boolean).join(' · ') || '未命名版型';
+  }
+
+  function selectedTemplate() {
+    return templates.find(item => item.id === get('style').value);
+  }
+
+  function syncVariantControls(template, reset) {
+    const variants = template?.variants || [];
+    const available = variants.filter(variant => imageUrl(variant.image, true));
+    if (reset) {
+      placements.clear();
+      selectedVariants.clear();
+      activeVariant = null;
+      available.forEach(variant => selectedVariants.add(variantKey(variant)));
+    } else {
+      for (const key of selectedVariants) {
+        if (!available.some(variant => variantKey(variant) === key)) selectedVariants.delete(key);
+      }
+      if (variants.length === 1 && available.length) selectedVariants.add(variantKey(available[0]));
+    }
+    const chosen = available.filter(variant => selectedVariants.has(variantKey(variant)));
+    activeVariant = chosen.find(variant => variantKey(variant) === variantKey(activeVariant)) || chosen[0] || null;
+    const wrap = get('variants');
+    wrap.hidden = variants.length < 2;
+    const checks = get('variant-choices').querySelector('div');
+    checks.replaceChildren();
+    const select = get('preview-variant');
+    select.replaceChildren();
+    if (!wrap.hidden) {
+      variants.forEach(variant => {
+        const label = document.createElement('label');
+        const input = document.createElement('input');
+        input.type = 'checkbox';
+        input.value = variantKey(variant);
+        input.checked = selectedVariants.has(input.value);
+        input.disabled = !imageUrl(variant.image, true);
+        const name = variantName(variant);
+        label.append(input, document.createTextNode(input.disabled ? name + '（缺少底图）' : name));
+        checks.append(label);
+      });
+      chosen.forEach(variant => select.add(new Option(variantName(variant), variantKey(variant))));
+      if (activeVariant) select.value = variantKey(activeVariant);
+    }
+    updateActions();
   }
 
   // Trim transparent margins before scaling so two prints with different padding have the same visual size.
@@ -721,23 +778,33 @@
     return {bitmap, left, top, width: right - left + 1, height: bottom - top + 1};
   }
 
-  function placement() {
-    const width = Math.min(canvas.width * Number(get('size').value) / 100, canvas.height * print.width / print.height);
-    const height = width * print.height / print.width;
+  function currentPosition() {
+    return {size: Number(get('size').value), x: Number(get('x').value), y: Number(get('y').value)};
+  }
+
+  function placement(target = canvas, artwork = print, position = currentPosition()) {
+    const width = Math.min(target.width * position.size / 100, target.height * artwork.width / artwork.height);
+    const height = width * artwork.height / artwork.width;
     return {
       width, height,
-      x: (canvas.width - width) * Number(get('x').value) / 100,
-      y: (canvas.height - height) * Number(get('y').value) / 100
+      x: (target.width - width) * position.x / 100,
+      y: (target.height - height) * position.y / 100
     };
+  }
+
+  function paintComposition(target, background, artwork, position) {
+    const context = target.getContext('2d');
+    const rect = placement(target, artwork, position);
+    context.clearRect(0, 0, target.width, target.height);
+    context.drawImage(background, 0, 0, target.width, target.height);
+    context.drawImage(artwork.bitmap, artwork.left, artwork.top, artwork.width, artwork.height,
+      rect.x, rect.y, rect.width, rect.height);
+    return rect;
   }
 
   function draw() {
     if (!base || !print) return;
-    const context = canvas.getContext('2d');
-    const {x, y, width, height} = placement();
-    context.clearRect(0, 0, canvas.width, canvas.height);
-    context.drawImage(base, 0, 0, canvas.width, canvas.height);
-    context.drawImage(print.bitmap, print.left, print.top, print.width, print.height, x, y, width, height);
+    const {x, y, width, height} = paintComposition(canvas, base, print, currentPosition());
     Object.assign(printBox.style, {
       left: `${x / canvas.width * 100}%`, top: `${y / canvas.height * 100}%`,
       width: `${width / canvas.width * 100}%`, height: `${height / canvas.height * 100}%`
@@ -757,7 +824,7 @@
   }
 
   printBox.addEventListener('pointerdown', event => {
-    if (event.button !== 0 || drag) return;
+    if (event.button !== 0 || drag || preparation) return;
     const point = relativePoint(event);
     drag = {pointer: event.pointerId, point, start: placement(), resize: event.target === get('print-resize')};
     printBox.setPointerCapture(event.pointerId);
@@ -765,7 +832,7 @@
   });
 
   printBox.addEventListener('pointermove', event => {
-    if (event.pointerId !== drag?.pointer) return;
+    if (event.pointerId !== drag?.pointer || preparation) return;
     const point = relativePoint(event);
     const dx = point.x - drag.point.x;
     const dy = point.y - drag.point.y;
@@ -789,14 +856,19 @@
       if (reset) get(name).value = value;
       get(`${name}-value`).textContent = `${get(name).value}%`;
     }
+    if (activeVariant && base) placements.set(variantKey(activeVariant), currentPosition());
     draw();
+  }
+
+  function sizeComposition(target, background) {
+    const scale = Math.min(1, 2048 / Math.max(background.naturalWidth, background.naturalHeight));
+    target.width = Math.max(1, Math.round(background.naturalWidth * scale));
+    target.height = Math.max(1, Math.round(background.naturalHeight * scale));
   }
 
   function showComposition() {
     if (!base || !print) return;
-    const scale = Math.min(1, 2048 / Math.max(base.naturalWidth, base.naturalHeight));
-    canvas.width = Math.max(1, Math.round(base.naturalWidth * scale));
-    canvas.height = Math.max(1, Math.round(base.naturalHeight * scale));
+    sizeComposition(canvas, base);
     updatePosition();
     canvas.dataset.preview = 'composition';
     canvas.setAttribute('aria-label', '印花套版预览');
@@ -811,27 +883,49 @@
     get('download').disabled = false;
   }
 
-  async function loadStyleBase(style, resetPosition) {
+  async function loadStyleBase(style) {
     const run = ++imageRevision;
+    const wasArranging = !get('placement').hidden;
     base = null;
     showArtworkPreview();
-    status('template-state', style ? '正在加载款式底图…' : '');
+    status('template-state', style ? '正在加载款式底图…' : selectedTemplate() ? '请选择上架版型。' : '');
     if (!style) return;
     try {
       const image = await loadImage(style.image);
       if (run !== imageRevision) return;
       base = image;
       status('template-state');
-      if (resetPosition) updatePosition(true);
+      const position = placements.get(variantKey(style)) || positionDefaults;
+      for (const [name, value] of Object.entries(position)) get(name).value = value;
       showComposition();
+      if (wasArranging && print) setArrange(true);
     } catch {
       if (run === imageRevision) status('template-state', '款式底图读取失败，请重新选择款式。', true);
     }
   }
 
-  get('style').addEventListener('change', event => {
-    const style = templates.find(item => item.id === event.target.value)?.variants[0];
-    void loadStyleBase(style, true);
+  get('style').addEventListener('change', () => {
+    syncVariantControls(selectedTemplate(), true);
+    void loadStyleBase(activeVariant);
+  });
+
+  get('variant-choices').addEventListener('change', event => {
+    if (preparation || !event.target.matches('input[type=checkbox]')) return;
+    const previousKey = variantKey(activeVariant);
+    const {value, checked} = event.target;
+    if (checked) selectedVariants.add(value);
+    else selectedVariants.delete(value);
+    syncVariantControls(selectedTemplate(), false);
+    const focus = [...get('variant-choices').querySelectorAll('input')].find(input => input.value === value);
+    focus?.focus({preventScroll: true});
+    if (variantKey(activeVariant) !== previousKey || !base) void loadStyleBase(activeVariant);
+  });
+
+  get('preview-variant').addEventListener('change', event => {
+    if (preparation) return;
+    const key = event.target.value;
+    activeVariant = selectedTemplate()?.variants.find(variant => selectedVariants.has(key) && variantKey(variant) === key);
+    void loadStyleBase(activeVariant);
   });
 
   for (const name of ['recent-toggle', 'current-capture']) {
@@ -929,35 +1023,57 @@
   get('produce').addEventListener('click', async () => {
     if (preparation || busy || templatesLoading || !capture || !activeResult || !print || !base || canvas.hidden || canvas.dataset.preview !== 'composition'
         || !hasAnyPermission('product:publish')) return;
-    const template = templates.find(item => item.id === get('style').value);
+    const template = selectedTemplate();
     if (!template) return;
+    const variants = template.variants.filter(variant => selectedVariants.has(variantKey(variant)));
+    if (!variants.length) return;
     const pending = {captureId: capture.captureId, resultId: activeResult, templateId: template.id,
-      templateVersion: template.version, org: currentUser?.organizationId, print, base};
+      templateVersion: template.version, org: currentUser?.organizationId, print, base, activeVariant};
     const current = () => preparation === pending && currentUser?.organizationId === pending.org
       && capture?.captureId === pending.captureId && activeResult === pending.resultId
       && get('style').value === pending.templateId && location.hash.split('?')[0] === '#product-print-capture'
       && print === pending.print && base === pending.base && !canvas.hidden && canvas.dataset.preview === 'composition';
     preparation = pending;
     updateActions();
-    status('production-status', '正在读取模板上架资料…');
+    status('production-status', '正在准备套版图…');
     try {
-      const png = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
-      if (!current()) return;
-      if (!png || png.size > 8 * 1024 * 1024) throw new Error('套版图导出失败或大于 8 MiB，请调整后重试。');
       const {resultId, templateId, templateVersion} = pending;
+      const settings = {resultId, templateId, templateVersion, templateOnly: true};
+      if (template.variants.length > 1) settings.variantIds = variants.map(variant => variant.id);
       const body = new FormData();
-      body.append('settings', new Blob([JSON.stringify({resultId, templateId, templateVersion, templateOnly: true})], {type: 'application/json'}));
-      body.append('image', png, 'composition.png');
+      body.append('settings', new Blob([JSON.stringify(settings)], {type: 'application/json'}));
+      const output = document.createElement('canvas');
+      let totalBytes = 0;
+      for (const [index, variant] of variants.entries()) {
+        let target = canvas;
+        if (variant !== pending.activeVariant) {
+          let background;
+          try { background = await loadImage(variant.image); }
+          catch { throw new Error(`${variantName(variant)}的底图读取失败，请重试。`); }
+          if (!current()) return;
+          sizeComposition(output, background);
+          paintComposition(output, background, pending.print, placements.get(variantKey(variant)) || positionDefaults);
+          target = output;
+        }
+        const png = await new Promise(resolve => target.toBlob(resolve, 'image/png'));
+        if (!current()) return;
+        if (!png || png.size > 8 * 1024 * 1024) throw new Error(`${variantName(variant)}的套版图导出失败或大于 8 MiB，请调整后重试。`);
+        totalBytes += png.size;
+        if (totalBytes > 99 * 1024 * 1024) throw new Error('套版图总计超过 99 MiB，请缩小底图或减少版型。');
+        body.append('image', png, settings.variantIds ? `composition-${index + 1}.png` : 'composition.png');
+      }
+      output.width = output.height = 1;
       const draft = await request(endpoint + '/' + encodeURIComponent(pending.captureId) + '/production', {
         method: 'POST', body, headers: {'X-Commerce-Module': 'CAPTURE'}
       });
       if (!current()) return;
-      await openProductBulkUpload('', {...draft, printProduction: true, printTemplateOnly: true}, current);
+      await openProductBulkUpload('', {...draft, printProduction: true, printTemplateOnly: true,
+        printVariantCount: variants.length}, current);
       if (current()) status('production-status');
     } catch (error) {
       if (current()) {
         status('production-status', error.message || '商品准备失败，请重试。', true);
-        if (/模板|款式/.test(error.message || '')) get('template-link').hidden = false;
+        if (/模板|款式|版型/.test(error.message || '')) get('template-link').hidden = false;
       }
     } finally {
       if (preparation === pending) {
@@ -969,8 +1085,7 @@
 
   get('download').addEventListener('click', () => {
     if (canvas.hidden || canvas.dataset.preview !== 'composition') return;
-    const selectedStyle = templates.find(item => item.id === get('style').value);
-    const code = selectedStyle?.variants[0]?.styleCode;
+    const code = activeVariant?.styleCode;
     const fileName = code && /^[a-z0-9_-]+$/i.test(code) ? `套版-${code}.png` : '套版预览.png';
     const run = revision;
     canvas.toBlob(blob => {

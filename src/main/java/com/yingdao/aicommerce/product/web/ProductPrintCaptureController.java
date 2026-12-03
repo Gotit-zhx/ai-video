@@ -102,8 +102,8 @@ public class ProductPrintCaptureController {
     @PostMapping(path = "/{captureId}/production", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ApiResponse<ProductPrintProductionService.Draft> prepareProduction(
             @PathVariable String captureId, @RequestPart("settings") ProductPrintProductionService.Settings settings,
-            @RequestPart("image") MultipartFile image, @AuthenticationPrincipal PlatformPrincipal user) {
-        return ApiResponse.ok(production.prepare(captureId, settings, image, user));
+            @RequestPart("image") java.util.List<MultipartFile> images, @AuthenticationPrincipal PlatformPrincipal user) {
+        return ApiResponse.ok(production.prepare(captureId, settings, images, user));
     }
 
     @PostMapping("/{captureId}/extract")

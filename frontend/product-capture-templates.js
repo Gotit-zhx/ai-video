@@ -39,6 +39,7 @@
     upload:file=>{const body=new FormData();body.append('file',file);return request(`${endpoint}/images`,{method:'POST',body});},
     save:(template,draft)=>request(`${endpoint}/${encodeURIComponent(template.id)}`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({
       version:template.version||0,draft,name:template.name,description:template.description,
+      removedVariantIds:(template.savedStyleIds || []).filter(id => !template.variants.some(style => style.id === id)),
       variants: template.variants.map(v => ({
         id: v.id, name: v.name, imageId: v.imageId, styleCode: v.styleCode,
         colors: v.colors.map(c => ({id: c.id, name: c.name, hex: c.hex, colorCode: c.colorCode, sizes: c.sizes})),
@@ -56,13 +57,16 @@
         node.disabled = busy || !canEdit || node.dataset.loading === 'true' || node.dataset.unavailable === 'true';
       }
     });
+    $('select-style').disabled = busy || !ready || current().variants.length < 2;
     $('save').disabled = busy || !canEdit || Boolean(edits.get(selected)?.pending);
     all('.ct-template-item').forEach(node=>node.disabled=busy||!ready);
     $('load-more-templates').disabled=busy;
   }
   function setBusy(value){busy=value;lockControls();}
   const current = () => templates.find(t => t.id === selected);
-  const active = () => current().variants[0];
+  const selectedStyles = new Map();
+  const active = () => current().variants.find(style => style.id === selectedStyles.get(selected)) || current().variants[0];
+
 
   function mountSettings() {
     const template = current();
@@ -107,7 +111,7 @@
       const button=el('button','template-item');button.type='button';button.setAttribute('aria-pressed',String(t.id===selected));
       const image=t.variants.find(v=>v.image)?.image;
       if(image){const img=el('img');img.src=image;img.alt='';button.append(img);}else{const blank=el('span','template-thumb-empty');blank.innerHTML=icon('layers');button.append(blank);}
-      const text=el('span');text.append(el('strong','',t.name||'填写模板'),el('small','',`${t.variants[0]?.styleCode || '未填写编码'} · ${t.variants.reduce((n,v)=>n+v.colors.length,0)} 个颜色`));button.append(text);
+      const text=el('span');text.append(el('strong','',t.name||'填写模板'),el('small','',`${t.variants.length > 1 ? t.variants.length + ' 个版型' : t.variants[0]?.styleCode || '未填写编码'} · ${t.variants.reduce((n,v)=>n+v.colors.length,0)} 个颜色`));button.append(text);
       button.onclick = () => {
         if (busy || selected === t.id) return;
         const previous = current(), state = edits.get(previous.id);
@@ -121,7 +125,56 @@
     if(!list.children.length)list.append(el('p','empty-list','未找到模板'));lockControls();
   }
   function drawEditor(){const t=current();$('editor-title').textContent=t.name||'填写模板';$('template-name').value=t.name;$('template-description').value=t.description;drawVariant();drawListingProfiles();}
-  function drawVariant(){const v=active();picking=null;$('dropzone').classList.remove('picking');$('image-hint').textContent='';$('image-hint').hidden=true;$('variant-name').value=v.name;$('style-code').value=v.styleCode||'';
+  function styleLabel(style, index) {
+    return [style.name.trim() || `版型 ${index + 1}`, style.styleCode?.trim().toUpperCase()].filter(Boolean).join(' · ');
+  }
+  function drawStyleNavigation() {
+    const styles = current().variants, selectedStyle = active();
+    const picker = $('select-style');
+    picker.replaceChildren(...styles.map((style, index) => new Option(styleLabel(style,index), style.id)));
+    picker.value = selectedStyle.id;
+    $('remove-style').hidden = styles.length === 1;
+    $('copy-style').title = '新增一个版型，沿用当前版型的颜色和尺码';
+    const name = selectedStyle.name.trim().toUpperCase(), code = (selectedStyle.styleCode || '').trim().toUpperCase();
+    const otherStyles = styles.filter(style => style !== selectedStyle);
+    const nameConflict = !!name && otherStyles.some(style => style.name.trim().toUpperCase() === name);
+    const codeConflict = !!code && otherStyles.some(style => (style.styleCode || '').trim().toUpperCase() === code);
+    $('variant-name').setAttribute('aria-invalid', String(nameConflict));
+    $('style-code').setAttribute('aria-invalid', String(codeConflict));
+    const error = $('style-error');
+    error.textContent = nameConflict ? '同一模板的版型名称不能重复' : codeConflict ? '同一模板的版型编码不能重复' : '';
+    error.hidden = !error.textContent;
+  }
+  function addStyle(copyColors) {
+    if (!canEdit || busy) return;
+    const template = current();
+    if (template.variants.length >= 30) { toast('每个模板最多配置 30 个版型'); return; }
+    const next = variant();
+    if (copyColors) {
+      next.colors = active().colors.map(c => ({...c, id: uid(), sizes: c.sizes.map(size => ({...size, id: uid()}))}));
+    }
+    template.variants.push(next);
+    selectedStyles.set(template.id, next.id);
+    changed(); drawVariant(); $('variant-name').focus();
+  }
+  $('select-style').onchange = e => {
+    if (busy) return;
+    selectedStyles.set(selected, e.target.value);
+    drawVariant();
+  };
+  $('add-style').onclick = () => addStyle(false);
+  $('copy-style').onclick = () => addStyle(true);
+  $('remove-style').onclick = () => {
+    const template = current(), style = active(), index = template.variants.indexOf(style);
+    if (!canEdit || busy || template.variants.length < 2) return;
+    if (!window.confirm(`移除「${styleLabel(style,index)}」及其颜色和尺码？`)) return;
+    const profiles = template.variants[0].listingProfiles;
+    template.variants.splice(index, 1);
+    template.variants[0].listingProfiles = profiles;
+    selectedStyles.set(template.id, template.variants[Math.min(index, template.variants.length - 1)].id);
+    changed(); drawEditor(); $('select-style').focus();
+  };
+  function drawVariant(){const v=active();drawStyleNavigation();picking=null;$('dropzone').classList.remove('picking');$('image-hint').textContent='';$('image-hint').hidden=true;$('variant-name').value=v.name;$('style-code').value=v.styleCode||'';
     $('product-image').hidden=!v.image;if(v.image)$('product-image').src=v.image;else $('product-image').removeAttribute('src');
     $('image-empty').hidden=!!v.image;$('replace-image').hidden=!v.image;$('sample-tag').hidden=!v.sample;$('image-filename').textContent=v.filename||'尚未上传图片';drawColors();
   }
@@ -151,9 +204,9 @@
   }
   $('template-name').oninput=()=>{current().name=$('template-name').value;$('editor-title').textContent=current().name||'填写模板';changed();drawList();};
   $('template-description').oninput=()=>{current().description=$('template-description').value;changed();};
-  $('style-code').oninput=()=>{active().styleCode=$('style-code').value;changed();drawList();};
-  $('style-code').onblur=()=>{active().styleCode=$('style-code').value.trim().toUpperCase();$('style-code').value=active().styleCode;drawList();};
-  $('variant-name').oninput=()=>{active().name=$('variant-name').value;changed();};$('search').oninput=drawList;
+  $('style-code').oninput=()=>{active().styleCode=$('style-code').value;changed();drawStyleNavigation();drawList();};
+  $('style-code').onblur=()=>{active().styleCode=$('style-code').value.trim().toUpperCase();$('style-code').value=active().styleCode;drawStyleNavigation();drawList();};
+  $('variant-name').oninput=()=>{active().name=$('variant-name').value;changed();drawStyleNavigation();};$('search').oninput=drawList;
   const sizeFields = [
     ['name', '尺码名称', '如 M'],
     ['sizeCode', '尺码编码', '英数可沿用名称'],
@@ -333,7 +386,7 @@
   });
 
   function drawListingProfiles() {
-    const profiles = active().listingProfiles ||= [];
+    const profiles = current().variants[0].listingProfiles ||= [];
     for (const [platform, container] of listingPanels) {
       const configured = profiles.filter(profile => profile.platform === platform);
       const selected = selectedListingSites.get(platform);
@@ -429,7 +482,7 @@
     lockControls();
   }
 
-  $('add-color').onclick=()=>{if(!canEdit||busy)return;if(active().colors.length>=30){toast('每个款式最多 30 个颜色');return;}active().colors.push(color('',''));changed();drawColors();$('colors').lastElementChild.querySelectorAll('input')[1].focus();};
+  $('add-color').onclick=()=>{if(!canEdit||busy)return;if(active().colors.length>=30){toast('每个款式最多 30 个颜色');return;}active().colors.push(color('',''));changed();drawColors();[...$('colors').querySelectorAll('input[placeholder="颜色名称"]')].at(-1)?.focus();};
   $('choose-image').onclick=$('replace-image').onclick=()=>$('image-input').click();
   async function upload(files){
     if(!canEdit||busy)return;
@@ -454,8 +507,13 @@
   };
   document.addEventListener('keydown',e=>{if(e.key==='Escape'&&picking)drawVariant();});
   function complete(template) {
-    const v = template.variants[0];
-    if (!template.name.trim() || !v.name.trim() || !v.imageId || !v.colors.length
+    const styles = template.variants;
+    if (!template.name.trim() || !styles.length) return false;
+    const keys = field => new Set(styles.map(v => (v[field] || '').trim().toUpperCase()));
+    return keys('name').size === styles.length && keys('styleCode').size === styles.length && styles.every(completeStyle);
+  }
+  function completeStyle(v) {
+    if (!v.name.trim() || !v.imageId || !v.colors.length
         || !/^[A-Z][0-9]{2}$/i.test((v.styleCode || '').trim())) return false;
     const codes = new Set();
     for (const c of v.colors) {
@@ -492,6 +550,7 @@
     lockControls();
     try {
       const saved = await pending;
+      template.savedStyleIds = saved.variants.map(style => style.id);
       template.version = saved.version;
       template.draft = saved.draft;
       state.saved = revision;
@@ -514,6 +573,7 @@
     const page=await transport.list(loaded);total=page.total;loaded+=page.items.length;
     for (const item of page.items) {
       if (templates.some(template => template.id === item.id)) continue;
+      item.savedStyleIds = item.variants.map(style => style.id);
       for (const style of item.variants) {
         for (const color of style.colors) color.sizes ??= (style.sizes || []).map(size => ({...size}));
       }
@@ -533,6 +593,7 @@
     clearTimeout(toastTimer);$('toast').hidden=true;$('image-input').value='';$('search').value='';
     window.ProductListingTemplates?.unmountInline();templates=[newTemplate()];selected=templates[0].id;
     selectedListingSites.clear();
+    selectedStyles.clear();
     selectListingPlatform('SHOPEE');
     $('load-more-templates').hidden=true;drawEditor();drawList();lockControls();$('save-state').textContent='';
   }

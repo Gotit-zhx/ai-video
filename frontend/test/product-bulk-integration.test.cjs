@@ -374,6 +374,29 @@ test('five colors with six sizes preview thirty SKUs per shop', async t => {
   assert.equal(h.posts.length, 0);
 });
 
+test('two styles share one product per shop with distinct style color choices', async t => {
+  const sizes=['S','M','L','XL','2XL','3XL'];
+  const printSkus=['斜肩款','圆领款'].flatMap((style,i) =>
+    ['白','黑','灰','红','棕'].flatMap((color,j) => sizes.map(size=>({
+      sku:`A0${i}-C${j}-${size}`,color:style+' · '+color,size
+    }))));
+  const draft={id:'a', status:'READY', title:'印花上衣', printProduction:true,printVariantCount:2,skuCount:60,printSkus};
+  const h=printDialogHarness([draft]);
+  t.after(() => h.close());
+  await h.c.openProductBulkUpload('',draft);
+  h.clickShop('shop');
+  h.clickShop('shop-two');
+  const preview=h.node('#product-bulk-print-preview');
+  assert.equal(preview.querySelector('thead th').textContent,'版型 / 颜色');
+  const choices=[...preview.querySelectorAll('[data-print-preview-color]')];
+  assert.equal(choices.length,10);
+  assert.equal(choices[0].querySelector('th').textContent,'斜肩款 · 白');
+  assert.equal(choices[5].querySelector('th').textContent,'圆领款 · 白');
+  for (const shop of preview.querySelectorAll('[data-print-preview-shop]')) {
+    assert.match(shop.textContent,/1 个商品（SPU） · 60 个 SKU/);
+  }
+});
+
 test('empty, truncated or duplicate production SKU rows cannot be confirmed', async t => {
   const first = {sku:'A12-BK-S', color:'BLACK', size:'S'};
   for (const [label, printSkus, skuCount] of [

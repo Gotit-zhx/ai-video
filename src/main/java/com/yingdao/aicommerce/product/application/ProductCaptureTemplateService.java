@@ -47,7 +47,11 @@ public class ProductCaptureTemplateService {
             this(id, name, imageId, colors, styleCode, List.of());
         }
     }
-    public record Save(long version, String name, String description, List<Variant> variants, boolean draft) {
+    public record Save(long version, String name, String description, List<Variant> variants, boolean draft,
+                       List<String> removedVariantIds) {
+        public Save(long version, String name, String description, List<Variant> variants, boolean draft) {
+            this(version, name, description, variants, draft, List.of());
+        }
         public Save(long version, String name, String description, List<Variant> variants) {
             this(version, name, description, variants, false);
         }
@@ -97,11 +101,11 @@ public class ProductCaptureTemplateService {
         access(user, false);
         uuid(id);
         var saved = row(id, user.organizationId());
-        var current = view(saved, user.organizationId(), false);
-        boolean hasBase = current.variants().stream().anyMatch(variant -> variant.imageId() != null)
-                || view(saved, user.organizationId(), true).variants().stream().anyMatch(variant -> variant.imageId() != null);
-        if (!hasBase) throw bad("请先为采集模板保存款式底图");
-        return current;
+        var published = view(saved, user.organizationId(), true);
+        var base = published.variants().isEmpty() ? view(saved, user.organizationId(), false) : published;
+        if (base.variants().stream().noneMatch(variant -> variant.imageId() != null))
+            throw bad("请先为采集模板保存款式底图");
+        return base;
     }
 
     VariantView printStyle(String id, String organization) {
@@ -158,40 +162,60 @@ public class ProductCaptureTemplateService {
         return view(saved, user.organizationId(), false);
     }
     private Save preserveUnspecifiedFields(String id, Save input, PlatformPrincipal user) {
-        if (input == null || input.version() <= 0 || input.variants() == null || input.variants().size() != 1) return input;
-        var variant = input.variants().getFirst();
-        if (variant == null) return input;
-        boolean missingColorSizes = variant.colors() != null && variant.colors().stream()
-                .anyMatch(color -> color != null && color.sizes() == null);
+        if (input == null || input.version() <= 0 || input.variants() == null) return input;
+        var saved = row(id, user.organizationId());
+        List<Variant> stored = saved.get("draft_json") == null
+                ? json.readValue(saved.get("content_json").toString(), new TypeReference<>() {})
+                : json.readValue(saved.get("draft_json").toString(), Draft.class).variants();
+        // Older editors can submit just the first style. Require the removed ids for intentional deletions.
+        if (stored.size() > 1) {
+            var retained = new HashSet<String>();
+            input.variants().stream().filter(Objects::nonNull).forEach(v -> retained.add(v.id()));
+            var removed = input.removedVariantIds() == null ? List.<String>of() : input.removedVariantIds();
+            if (stored.stream().anyMatch(v -> !retained.contains(v.id()) && !removed.contains(v.id())))
+                throw fail(HttpStatus.CONFLICT, "模板包含其他版型，请刷新页面后再保存");
+        }
+        if (input.variants().stream().noneMatch(ProductCaptureTemplateService::hasUnspecifiedFields)) return input;
+        var byId = new HashMap<String, Variant>();
+        stored.forEach(v -> byId.put(v.id(), v));
+        var merged = input.variants().stream().map(v -> {
+            if (v == null || !hasUnspecifiedFields(v)) return v;
+            Variant previous = byId.get(v.id());
+            return previous == null ? v : preserveVariantFields(v, previous);
+        }).toList();
+        return new Save(input.version(), input.name(), input.description(), merged, input.draft());
+    }
+
+    private static boolean hasUnspecifiedFields(Variant v) {
+        return v != null && (v.sizes() == null || v.listingProfiles() == null ||
+                (v.colors() != null && v.colors().stream().anyMatch(c -> c != null && c.sizes() == null)) ||
+                v.listingProfiles().stream().anyMatch(p -> p != null && p.material() == null));
+    }
+
+    private static Variant preserveVariantFields(Variant variant, Variant stored) {
         var profiles = variant.listingProfiles();
-        boolean missingMaterial = profiles != null && profiles.stream().anyMatch(p -> p != null && p.material() == null);
-        if (!missingColorSizes && variant.sizes() != null && profiles != null && !missingMaterial) return input;
-        var stored = view(row(id, user.organizationId()), user.organizationId(), false).variants().stream()
-                .filter(candidate -> Objects.equals(candidate.id(), variant.id())).findFirst();
-        if (stored.isEmpty()) return input;
         List<Color> colors = variant.colors();
-        if (missingColorSizes) {
+        if (colors != null && stored.colors() != null) {
             var storedSizes = new java.util.HashMap<String, List<Size>>();
-            for (var color : stored.get().colors()) {
+            for (var color : stored.colors()) {
                 if (color.sizes() != null) storedSizes.put(color.id(), color.sizes());
             }
             colors = colors.stream().map(color -> color != null && color.sizes() == null
                     ? new Color(color.id(), color.name(), color.hex(), color.colorCode(), storedSizes.get(color.id()))
                     : color).toList();
         }
-        if (missingMaterial) {
+        if (profiles != null && stored.listingProfiles() != null) {
             var storedMaterials = new java.util.HashMap<String, String>();
-            for (var profile : stored.get().listingProfiles()) {
+            for (var profile : stored.listingProfiles()) {
                 storedMaterials.put(profile.platform() + ":" + profile.region(), profile.material());
             }
             profiles = profiles.stream().map(p -> p != null && p.material() == null
                     ? p.withMaterial(storedMaterials.get(p.platform() + ":" + p.region())) : p).toList();
         }
-        var merged = new Variant(variant.id(), variant.name(), variant.imageId(),
+        return new Variant(variant.id(), variant.name(), variant.imageId(),
                 colors, variant.styleCode(),
-                variant.sizes() == null ? stored.get().sizes() : variant.sizes(),
-                profiles == null ? stored.get().listingProfiles() : profiles);
-        return new Save(input.version(), input.name(), input.description(), List.of(merged), input.draft());
+                variant.sizes() == null ? stored.sizes() : variant.sizes(),
+                profiles == null ? stored.listingProfiles() : profiles);
     }
 
     public Image upload(MultipartFile file, PlatformPrincipal user) {
@@ -229,8 +253,9 @@ public class ProductCaptureTemplateService {
         boolean required = !input.draft();
         String name = text(input.name(), 50, required, "模板名称");
         String description = text(input.description(), 160, false, "模板说明");
-        if (input.variants() == null || input.variants().size() != 1) throw bad("每个模板只能配置一个款式");
-        Set<String> variantIds = new HashSet<>();
+        if (input.variants() == null || input.variants().isEmpty() || input.variants().size() > 30)
+            throw bad("每个模板支持 1 至 30 个版型");
+        Set<String> variantIds = new HashSet<>(), styleCodes = new HashSet<>(), styleNames = new HashSet<>();
         List<Variant> variants = new ArrayList<>();
         for (Variant v : input.variants()) {
             if (v == null) throw bad("版式无效");
@@ -241,6 +266,8 @@ public class ProductCaptureTemplateService {
             String variantName = text(v.name(), 40, required, "款式名称");
             String styleCode = text(v.styleCode(), 3, false, "款式编码").toUpperCase(Locale.ROOT);
             if (required && !styleCode.matches("[A-Z][0-9]{2}")) throw bad("款式编码请输入一个英文字母和两位数字，例如 A01");
+            if (required && !styleCodes.add(styleCode)) throw bad("同一模板的版型编码不能重复");
+            if (required && !styleNames.add(variantName.toUpperCase(Locale.ROOT))) throw bad("同一模板的版型名称不能重复");
             if (v.colors() == null || (required && v.colors().isEmpty()) || v.colors().size() > 30) throw bad("每个版式支持 1 至 30 个颜色");
             Set<String> colorIds = new HashSet<>(), colorCodes = new HashSet<>(); List<Color> colors = new ArrayList<>();
             for (Color c : v.colors()) {
@@ -257,8 +284,11 @@ public class ProductCaptureTemplateService {
                 colors.add(new Color(c.id(), colorName, hex, colorCode,
                         c.sizes() == null ? null : normalizeSizes(c.sizes(), required)));
             }
+            var profiles = ProductPrintListingProfile.normalize(v.listingProfiles());
+            if (!variants.isEmpty() && !profiles.isEmpty() && !profiles.equals(variants.getFirst().listingProfiles()))
+                throw bad("同一模板的版型共用上架资料，请在模板顶部填写");
             variants.add(new Variant(v.id(), variantName, imageId.isEmpty() ? null : imageId, List.copyOf(colors), styleCode,
-                    normalizeSizes(v.sizes(), required), ProductPrintListingProfile.normalize(v.listingProfiles())));
+                    normalizeSizes(v.sizes(), required), variants.isEmpty() ? profiles : List.of()));
         }
         return new Save(input.version(), name, description, List.copyOf(variants), input.draft());
     }

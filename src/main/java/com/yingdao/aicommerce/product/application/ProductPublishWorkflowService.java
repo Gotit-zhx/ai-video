@@ -171,6 +171,7 @@ public class ProductPublishWorkflowService {
                             && (targetShop == null ? profile.missing().isEmpty() : profile.region().equalsIgnoreCase(region)))
                     .findFirst().orElseThrow(() -> badRequest("采集模板缺少 " + targetPlatform
                             + (region == null ? "" : " · " + region) + " 的上架资料"));
+            ProductPrintProductionService.PrintComposition.validateOptionLength(capture, objectMapper, targetPlatform);
             offer.apply(body, objectMapper);
             if ("TIKTOK_SHOP".equals(targetPlatform) && targetShop != null && listingWarehouses != null) {
                 String warehouseId = listingWarehouses.config(principal.organizationId(), storedShopId, capture.getDataModule(),

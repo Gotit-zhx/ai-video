@@ -403,6 +403,96 @@ test('outline dragging and resizing update placement and the adjusted PNG goes t
   assert.equal(get('production-status').hidden, true);
 });
 
+test('selected styles keep independent placements and submit their own PNGs in template order', async t => {
+  const styles = [{id:'tee', name:'星花印花', version:7, variants:[
+    {id:'slant',name:'斜肩款',styleCode:'A12',image:'/slant.png'},
+    {id:'crew',name:'圆领款',styleCode:'B02',image:'/crew.png'}
+  ]}];
+  const app = await workspace(t, () => assert.fail('saved print'), [result('a')], {ready:styles,editable:styles});
+  const {window, get} = app;
+  const images = new WeakMap();
+  window.HTMLCanvasElement.prototype.getContext = function() {
+    const target = this;
+    return {
+      clearRect() { images.set(target, {}); },
+      drawImage(source, ...args) {
+        const frame = images.get(target) || {};
+        if (source.src) frame.base = new URL(source.src).pathname;
+        if (args.length === 8) frame.x = args[4];
+        images.set(target, frame);
+      }
+    };
+  };
+  window.HTMLCanvasElement.prototype.toBlob = function(cb) {
+    cb(new window.Blob([JSON.stringify(images.get(this))], {type:'image/png'}));
+  };
+  function chooseSize(value) {
+    get('x').value = value;
+    get('x').dispatchEvent(new window.Event('input'));
+  }
+  async function edit(id) {
+    get('preview-variant').value = id;
+    get('preview-variant').dispatchEvent(new window.Event('change'));
+    await flush();
+  }
+  const read = blob => new Promise(resolve => {
+    const reader = new window.FileReader();
+    reader.onload = () => resolve(JSON.parse(reader.result));
+    reader.readAsText(blob);
+  });
+  await app.chooseStyle('tee');
+  assert.equal(get('variants').hidden, false);
+  assert.equal(get('variant-choices').querySelectorAll('input:checked').length,2);
+  get('arrange').click();
+  chooseSize(10);
+  await edit('crew');
+  assert.equal(get('placement').hidden, false);
+  assert.equal(get('x').value,'50');
+  chooseSize(90);
+  await edit('slant');
+  assert.equal(get('x').value,'10');
+  get('produce').click();
+  await flush();
+  assert.equal(app.drafts.length,1);
+  const submission = app.drafts[0];
+  assert.deepEqual((await read(submission.get('settings'))).variantIds,['slant','crew']);
+  const frames = await Promise.all(submission.getAll('image').map(read));
+  assert.deepEqual(frames.map(frame=>frame.base),['/slant.png','/crew.png']);
+  assert.ok(frames[0].x < frames[1].x);
+  assert.equal(app.bulk.length,1);
+  assert.equal(app.bulk[0].draft.printVariantCount,2);
+  get('variant-choices').querySelector('[value="slant"]').click();
+  await flush();
+  assert.equal(get('preview-variant').value,'crew');
+  assert.equal(get('x').value,'90');
+  get('produce').click();
+  await flush();
+  const subset = app.drafts[1];
+  assert.deepEqual((await read(subset.get('settings'))).variantIds,['crew']);
+  assert.equal(subset.getAll('image').length,1);
+  assert.equal((await read(subset.get('image'))).base,'/crew.png');
+  get('variant-choices').querySelector('[value="crew"]').click();
+  await flush();
+  assert.equal(get('produce').disabled,true);
+  assert.equal(get('canvas').dataset.preview,'artwork');
+});
+
+test('a failed secondary style image never creates a partial listing draft', async t => {
+  const styles = [{id:'tee', name:'双版型', version:1, variants:[
+    {id:'slant',name:'斜肩款',styleCode:'A12',image:'/slant.png'},
+    {id:'crew',name:'圆领款',styleCode:'B02',image:'/crew.png'}
+  ]}];
+  const app = await workspace(t, () => assert.fail('saved print'), [result('a')], {ready:styles,editable:styles});
+  await app.chooseStyle('tee');
+  app.window.Image.prototype.decode = async function() { if (this.src.endsWith('/crew.png')) throw Error('unavailable'); };
+  app.get('produce').click();
+  await flush();
+  assert.match(app.get('production-status').textContent,/圆领款.*底图读取失败/);
+  assert.equal(app.drafts.length,0);
+  assert.equal(app.bulk.length,0);
+  assert.equal(app.get('produce').disabled,false);
+});
+
 test('switching print results blocks submission until the new composition is ready', async t => {
   const app = await workspace(t, result, [result('a'), result('b')]);
   await app.chooseStyle();
@@ -549,4 +639,50 @@ test('returning after replacing the template base image recomposes before allowi
     reader.readAsText(app.drafts[0].get('settings'));
   });
   assert.equal(settings.templateVersion, 2);
+});
+
+test('changing organizations while encoding multiple styles discards the pending submission', async t => {
+  const template = {id: 'tee', version: 1, variants: [
+    {id: 'first', name: '斜肩款', image: '/first.png'},
+    {id: 'second', name: '圆领款', image: '/second.png'}
+  ]};
+  const app = await workspace(t, result, [result('a')], {ready: [template], editable: [template]});
+  await app.chooseStyle('tee');
+  let finishDecode;
+  app.window.Image.prototype.decode = function () {
+    assert.ok(this.src.endsWith('/second.png'));
+    return new Promise(resolve => { finishDecode = resolve; });
+  };
+  app.get('produce').click();
+  await flush();
+  assert.equal(app.get('variant-choices').disabled, true);
+  assert.equal(typeof finishDecode, 'function');
+  app.window.currentUser.organizationId = 'another-company';
+  app.window.dispatchEvent(new app.window.Event('heyi:company-reset'));
+  finishDecode();
+  await flush();
+  assert.equal(app.drafts.length, 0);
+  assert.equal(app.bulk.length, 0);
+});
+
+test('returning to a template reduced to one new style auto-selects its only base', async t => {
+  const template = {id: 'tee', version: 1, variants: [
+    {id: 'first', name: '斜肩款', image: '/first.png'},
+    {id: 'second', name: '圆领款', image: '/second.png'}
+  ]};
+  const styles = {ready: [template], editable: [template]};
+  const app = await workspace(t, result, [result('a')], styles);
+  await app.chooseStyle('tee');
+  styles.editable = [{...template, version: 2, variants: [{id: 'third', name: '长袖款', image: '/third.png'}]}];
+  app.window.dispatchEvent(new app.window.CustomEvent('heyi:commerce-section-entered', {
+    detail: {route: 'product-print-capture'}
+  }));
+  await flush();
+  assert.equal(app.get('variants').hidden, true);
+  assert.equal(app.get('canvas').dataset.preview, 'composition');
+  assert.equal(app.get('produce').disabled, false);
+  app.get('produce').click();
+  await flush();
+  assert.equal(app.drafts.length, 1);
+  assert.equal(app.bulk[0].draft.printVariantCount, 1);
 });

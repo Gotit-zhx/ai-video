@@ -44,10 +44,9 @@ public class MarketplaceImageDownloader {
             int copies=java.util.Objects.requireNonNullElse(commerceDb.queryForObject("SELECT COUNT(*) FROM commerce_source_copies WHERE organization_id=? AND capture_id=?",Integer.class,image.getOrganizationId(),image.getCaptureId()),0);
             String storageKey = url.substring(commercePrefix.length());
             if (copies == 0) {
-                if (!(url + "?original").equals(image.getOriginalUrl()))
-                    throw new MarketplaceApiException("发布图片不属于已固定的裂变商品");
-                Integer batches = commerceDb.queryForObject("SELECT COUNT(*) FROM commerce_batch_publications WHERE organization_id=? AND capture_id=?",
-                        Integer.class, image.getOrganizationId(), image.getCaptureId());
+                Integer batches = (url + "?original").equals(image.getOriginalUrl())
+                        ? commerceDb.queryForObject("SELECT COUNT(*) FROM commerce_batch_publications WHERE organization_id=? AND capture_id=?",
+                                Integer.class, image.getOrganizationId(), image.getCaptureId()) : 0;
                 if ((batches == null || batches == 0) && !isPinnedPrintComposition(image, storageKey))
                     throw new MarketplaceApiException("发布图片不属于已固定的裂变商品");
             }
@@ -67,18 +66,28 @@ public class MarketplaceImageDownloader {
         Integer matches = commerceDb.queryForObject("""
                 SELECT COUNT(*) FROM product_capture_images i
                 JOIN product_captures c ON c.organization_id=i.organization_id AND c.id=i.capture_id
+                LEFT JOIN JSON_TABLE(c.raw_data, '$.printCompositions[*]' COLUMNS (
+                    position_no FOR ORDINALITY, style_id VARCHAR(160) PATH '$.style.id',
+                    storage_key VARCHAR(129) PATH '$.storageKey', suffix VARCHAR(8) PATH '$.skuSuffix'
+                )) v ON v.position_no=i.sort_order+1
                 JOIN product_sku_pattern_codes p ON p.organization_id=c.organization_id
-                    AND p.random_suffix=JSON_UNQUOTE(JSON_EXTRACT(c.raw_data,'$.printSkuSuffix'))
+                    AND p.random_suffix=COALESCE(v.suffix,JSON_UNQUOTE(JSON_EXTRACT(c.raw_data,'$.printSkuSuffix')))
                 WHERE i.organization_id=? AND i.capture_id=? AND i.id=?
-                  AND i.role_name='MAIN' AND i.sort_order=0 AND i.status='PROCESSED'
+                  AND i.role_name='MAIN' AND i.status='PROCESSED'
                   AND BINARY i.processed_url=? AND BINARY i.original_url=?
+                  AND ((JSON_EXTRACT(c.raw_data,'$.printCompositions') IS NULL AND i.sort_order=0
+                        AND BINARY i.original_url=CONCAT(i.processed_url,'?original'))
+                       OR (v.suffix IS NOT NULL AND BINARY v.storage_key=JSON_UNQUOTE(JSON_EXTRACT(i.source_json,'$.commerceStorageKey'))
+                           AND BINARY v.style_id=JSON_UNQUOTE(JSON_EXTRACT(i.source_json,'$.printVariantId'))
+                           AND BINARY i.original_url=CONCAT(i.processed_url,'?original&variant=',v.style_id)))
                   AND JSON_UNQUOTE(JSON_EXTRACT(i.source_json,'$.commerceStorageKey'))=?
                   AND c.data_module='CAPTURE' AND REGEXP_LIKE(c.request_fingerprint,'^[0-9a-f]{64}$','c')
                   AND BINARY c.idempotency_key=CONCAT('print-production-',c.request_fingerprint)
                   AND LENGTH(JSON_UNQUOTE(JSON_EXTRACT(c.raw_data,'$.printProductionTemplateId')))>0
                   AND (p.pattern_key=SHA2(CONCAT('print-composition',CHAR(10),
                           JSON_UNQUOTE(JSON_EXTRACT(c.raw_data,'$.printResultId')),CHAR(10),?),256)
-                       OR (p.pattern_key=SHA2(CONCAT('print-artwork',CHAR(10),
+                       OR (JSON_EXTRACT(c.raw_data,'$.printCompositions') IS NULL
+                           AND p.pattern_key=SHA2(CONCAT('print-artwork',CHAR(10),
                               JSON_UNQUOTE(JSON_EXTRACT(c.raw_data,'$.printResultId'))),256)
                            AND EXISTS (SELECT 1 FROM product_capture_skus s
                                 WHERE s.organization_id=i.organization_id AND s.capture_id=i.capture_id

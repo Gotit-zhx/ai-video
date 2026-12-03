@@ -411,8 +411,8 @@ public class ShopeeOfficialPublishingProvider implements ProductPublishingProvid
         // Shopee displays the first tier as the outer group. Color must own its
         // image and the sizes must sit beneath it regardless of JSON key order.
         List<String> dimensions = new ArrayList<>(dimensionNames);
-        dimensions.sort(Comparator.comparingInt(name ->
-                CommerceSourceColorResolver.isColorDimension(name) ? 0 : 1));
+        boolean printListing = ProductPrintProductionService.directListing(request);
+        dimensions.sort(Comparator.comparingInt(name -> CommerceSourceColorResolver.salesDimensionOrder(name, printListing)));
         List<Map<String, Object>> tiers = new ArrayList<>();
         List<Map<String, Integer>> optionIndexes = new ArrayList<>();
         for (String dimension : dimensions) {

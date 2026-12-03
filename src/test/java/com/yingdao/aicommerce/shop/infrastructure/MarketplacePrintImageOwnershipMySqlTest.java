@@ -161,6 +161,33 @@ class MarketplacePrintImageOwnershipMySqlTest {
         assertThrows(MarketplaceApiException.class, () -> downloader.downloadProductImage(url, main));
     }
 
+    @Test void multiStyleRequiresTheExactStyleSlotArchiveAndAllocation() {
+        savePrintComposition();
+        String first = UUID.randomUUID().toString(), second = UUID.randomUUID().toString();
+        // Two styles may have byte-identical images; the persisted slot still identifies the style.
+        db.update("""
+                UPDATE product_captures SET raw_data=JSON_SET(raw_data,'$.printCompositions',JSON_ARRAY(
+                    JSON_OBJECT('style', JSON_OBJECT('id',?), 'storageKey',?, 'skuSuffix',?),
+                    JSON_OBJECT('style', JSON_OBJECT('id',?), 'storageKey',?, 'skuSuffix',?)))
+                """, first, key, suffix, second, key, suffix);
+        assertThrows(MarketplaceApiException.class, () -> downloader.downloadProductImage(url, main));
+        var image = new ProductCaptureImage(org, capture, url + "?original&variant=" + second,
+                "MAIN", "T-shirt", 1, "image/png", null);
+        image.processed(url);
+        db.update("""
+                INSERT INTO product_capture_images VALUES (?,?,?,?,?,'MAIN','PROCESSED',1,
+                      JSON_OBJECT('commerceStorageKey',?, 'printVariantId',?))
+                """, org, capture, image.getId(), image.getOriginalUrl(), url, key, second);
+        assertArrayEquals(pixels, downloader.downloadProductImage(url, image).bytes());
+        db.update("UPDATE product_capture_images SET sort_order=0 WHERE id=?", image.getId());
+        assertThrows(MarketplaceApiException.class, () -> downloader.downloadProductImage(url, image));
+        db.update("UPDATE product_capture_images SET sort_order=1 WHERE id=?", image.getId());
+        db.update("UPDATE product_captures SET raw_data=JSON_SET(raw_data,'$.printCompositions[1].skuSuffix','00000000')");
+        assertThrows(MarketplaceApiException.class, () -> downloader.downloadProductImage(url, image));
+        db.update("UPDATE product_captures SET raw_data=JSON_SET(raw_data,'$.printCompositions[1].skuSuffix',?,'$.printCompositions[1].storageKey','wrong')", suffix);
+        assertThrows(MarketplaceApiException.class, () -> downloader.downloadProductImage(url, image));
+    }
+
     @Test void legacyCommerceCopyAndPublicationKeepTheirArchivedImages() {
         db.update("INSERT INTO commerce_source_copies VALUES (?,?)", org, capture);
         assertArrayEquals(pixels, downloader.downloadProductImage(url, main).bytes());

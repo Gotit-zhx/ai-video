@@ -16,6 +16,7 @@ import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.TreeSet;
 
 /** The composition allocation pins the image. Its per-color suffixes pin the seller SKUs. */
@@ -45,6 +46,18 @@ record ProductPrintSkuSuffixes(String anchor, Map<String, String> byColor) {
             result.put(key, HexFormat.of().withUpperCase().toHexDigits(base ^ mask));
         }
         return new ProductPrintSkuSuffixes(anchor, Collections.unmodifiableMap(result));
+    }
+
+    /** Identical composition bytes can be reused for two cuts of the same garment. */
+    ProductPrintSkuSuffixes reserveOptions(Set<String> used) {
+        var unique = new LinkedHashMap<String, String>();
+        for (var entry : byColor.entrySet()) {
+            String suffix = entry.getValue();
+            int candidate = HexFormat.fromHexDigits(suffix);
+            while (!used.add(suffix)) suffix = HexFormat.of().withUpperCase().toHexDigits(++candidate);
+            unique.put(entry.getKey(), suffix);
+        }
+        return new ProductPrintSkuSuffixes(anchor, Collections.unmodifiableMap(unique));
     }
 
     static String labelKey(String code, String label) {

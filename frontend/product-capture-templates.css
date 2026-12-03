@@ -48,6 +48,10 @@
 #capture-template-workspace .ct-section-heading>div>span,#capture-template-workspace .ct-field-heading>span{font-size:12px;color:var(--muted)}
 #capture-template-workspace .ct-text-button{padding:4px 0;border:0;background:transparent;font-size:12px}
 #capture-template-workspace .ct-text-button:hover{text-decoration:underline;text-underline-offset:3px;background:transparent}
+#capture-template-workspace .ct-style-navigation{display:flex;align-items:end;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:16px}
+#capture-template-workspace .ct-style-navigation label{display:grid;gap:6px;min-width:min(240px,100%);font-size:12px;color:var(--muted)}
+#capture-template-workspace .ct-style-navigation div{display:flex;align-items:center;gap:16px}
+#capture-template-workspace #ct-style-error{margin:0 0 12px;color:var(--error,#b73232)}
 #capture-template-workspace .ct-variant-editor{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.2fr);gap:26px;padding-bottom:24px}
 #capture-template-workspace .ct-image-section,#capture-template-workspace .ct-color-section{min-width:0}
 #capture-template-workspace .ct-field-heading{margin-bottom:12px}

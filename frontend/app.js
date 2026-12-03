@@ -7248,7 +7248,7 @@ async function readProductBulkPrintPreview(preview) {
       const attributes = Object.entries(productSkuAttributes(row));
       const dimension = pattern => attributes.find(([key]) => pattern.test(key.trim()))?.[1] || '';
       return {sku: row.sellerSku || row.sku || row.skuKey,
-        color: dimension(/^(colou?rs?|warna|颜色|顏色|色)$/i),
+        color: dimension(/^(colou?rs?|warna|颜色|顏色|色)$/i) || dimension(/^Style$/i),
         size: dimension(/^(sizes?|尺码|尺碼|尺寸|ukuran|ไซส์|ขนาด|kích thước)$/i)};
     });
     setProductBulkPrintSkus(preview, rows);
@@ -7280,11 +7280,12 @@ function renderProductBulkPrintPreview(shops) {
     const platform = shop?.platform && marketplacePlatformName(shop.platform);
     return `<li data-print-preview-shop="${escapeHtml(id)}"><span>${escapeHtml([name, platform].filter(Boolean).join(' · '))}</span><strong>1 个商品（SPU） · ${skuCount} 个 SKU</strong></li>`;
   }).join('');
+  const dimension = preview.draft.printVariantCount > 1 ? '版型 / 颜色' : '颜色';
   const colorRows = colors.map(({color, sizes}) => `<tr data-print-preview-color="${escapeHtml(color)}"><th scope="row">${escapeHtml(color || '未分颜色')}</th>
     <td>${sizes.map(size => escapeHtml(size || '无尺码')).join('、')}</td><td>${sizes.length}</td></tr>`).join('');
   content.innerHTML = `${shopRows ? `<ul class="bulk-preview-shops">${shopRows}</ul>` : ''}
     <table class="bulk-preview-skus"><caption>${escapeHtml(preview.draft.title)} · ${skuCount} 个 SKU</caption>
-    <thead><tr><th scope="col">颜色</th><th scope="col">尺码</th><th scope="col">SKU 数</th></tr></thead><tbody>${colorRows}</tbody></table>`;
+    <thead><tr><th scope="col">${dimension}</th><th scope="col">尺码</th><th scope="col">SKU 数</th></tr></thead><tbody>${colorRows}</tbody></table>`;
 }
 
 function renderProductBulkProgress() {
