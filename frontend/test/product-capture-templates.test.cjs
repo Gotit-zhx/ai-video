@@ -249,6 +249,119 @@ test('existing multiple sites stay stored and can be viewed individually, includ
   assert.equal(readOnly.writes.length, 0);
 });
 
+test('A10 shows the saved color chart and can reuse it without copying empty draft rows', async t => {
+  const template = storedTemplate();
+  const names = ['S', 'M', 'L', 'XL', '2XL', '3XL'];
+  const filled = names.map((name, i) => ({id:'w' + i, name, sizeCode:name, chestCm:98 + i * 4, lengthCm:59 + i, shoulderCm:null, sleeveCm:20 + i}));
+  const blanks = names.map((_, i) => ({id:'empty' + i, name:'', sizeCode:''}));
+  template.variants[0].colors = [
+    {id:'apr', name:'杏色', hex:'#F5EBD2', colorCode:'APR', sizes:blanks},
+    {id:'white', name:'白色', hex:'#FFFFFF', colorCode:'WH', sizes:[...filled, {id:'new', name:''}]},
+    {id:'black', name:'黑色', hex:'#222222', colorCode:'BK', sizes:[{id:'unfinished', name:'', chestCm:108}]}
+  ];
+  template.variants.push({...storedTemplate().variants[0], id:'crew', name:'圆领', styleCode:'B02', listingProfiles:[]});
+  const store = {template}, h = await workspace(t, store);
+  const section = (h,id) => h.get('[data-color-id="' + id + '"]');
+  const apricot = section(h,'apr'), white = section(h,'white');
+  const summary = section => section.querySelector('summary').textContent;
+  assert.equal(white.open, true);
+  assert.match(summary(white), /尺码（6）.*S、M、L、XL、2XL、3XL.*1 行待填写/);
+  assert.match(summary(apricot), /尺码（0）.*6 行待填写/);
+  assert.equal(apricot.open, false);
+  apricot.open = true;
+  const source = apricot.querySelector('[aria-label="尺码来源"]');
+  assert.deepEqual([...source.options].filter(o => o.value).map(o => o.value), ['white']);
+  source.value = 'white';
+  source.dispatchEvent(new h.document.defaultView.Event('change'));
+  apricot.querySelector('.ct-size-toolbar button:last-child').click();
+  assert.equal(section(h,'apr').querySelectorAll('.ct-size-row').length, 6);
+  assert.equal(section(h,'white').querySelectorAll('.ct-size-row').length, 7);
+  assert.equal(h.writes.length, 0);
+  section(h,'white').open = false;
+  const picker = h.get('#ct-select-style');
+  for (const id of ['crew','shirt']) {
+    picker.value = id;
+    picker.dispatchEvent(new h.document.defaultView.Event('change'));
+  }
+  assert.equal(section(h,'white').open, false);
+  assert.equal(section(h,'apr').open, true);
+  const black = section(h,'black');
+  const from = black.querySelector('[aria-label="尺码来源"]');
+  from.value = 'apr';
+  from.dispatchEvent(new h.document.defaultView.Event('change'));
+  black.querySelector('.ct-size-toolbar button:last-child').click();
+  h.get('#ct-save').click();
+  await new Promise(setImmediate);
+  const [a,w,b] = h.writes[0].variants[0].colors;
+  assert.deepEqual(a.sizes.map(({id,...rest})=>rest), filled.map(({id,...rest})=>rest));
+  assert.equal(new Set([...a.sizes,...w.sizes,...b.sizes].map(s=>s.id)).size,20);
+  assert.deepEqual(b.sizes.at(-1), {id:'unfinished',name:'',chestCm:108});
+  const reopened = await workspace(t, store);
+  assert.deepEqual([...section(reopened,'apr').querySelectorAll('.ct-size-row')]
+    .map(row=>[...row.querySelectorAll('input')].map(e=>e.value)), filled.map(s=>[s.name,s.sizeCode,String(s.chestCm),String(s.lengthCm),'',String(s.sleeveCm)]));
+});
+
+test('duplicate sizes, invalid codes and measurement-only drafts do not become copyable SKUs', async t => {
+  const template = storedTemplate(), variant = template.variants[0];
+  const draftRows = [
+    {id:'conflict1', name:'Small', sizeCode:'S'}, {id:'conflict2', name:'小号', sizeCode:'s'},
+    {id:'same1', name:'Medium', sizeCode:'M1'}, {id:'same2', name:'medium', sizeCode:'M2'},
+    {id:'unknown', name:'特大号', sizeCode:''}, {id:'invalid',name:'XL',sizeCode:'X-L'},
+    {id:'noName', name:'', chestCm:107}
+  ];
+  variant.colors[0].sizes = [...draftRows, {id:'implicit',name:'L',sizeCode:''}];
+  variant.colors.push(
+    {id:'apr', name:'杏色', hex:'#F5EBD2', colorCode:'APR', sizes:[]},
+    {id:'white', name:'白色', hex:'#FFFFFF', colorCode:'WH', sizes:[{id:'unfinished',name:'',sizeCode:'L'}]}
+  );
+  const h = await workspace(t, {template});
+  const color = id => h.get('[data-color-id="' + id + '"]');
+  const copyTo = value => {
+    const source = color('black'), select = source.querySelector('.ct-size-target');
+    select.value = value;
+    select.dispatchEvent(new h.document.defaultView.Event('change'));
+    source.querySelector('.ct-size-toolbar button:last-child').click();
+  };
+  assert.match(color('black').querySelector('summary').textContent, /尺码（1）.*L.*7 行待填写/);
+  assert.match(color('white').querySelector('summary').textContent, /尺码（0）.*1 行待填写/);
+  copyTo('all');
+  assert.match(h.get('#ct-toast').textContent, /同名或同编码/);
+  assert.equal(color('apr').querySelector('.ct-size-row'), null);
+  assert.equal(color('white').querySelector('input[maxlength="16"]').value, 'L');
+  copyTo('apr');
+  assert.equal(color('apr').querySelectorAll('.ct-size-row').length,1);
+  h.get('#ct-save').click();
+  await new Promise(setImmediate);
+  const [black,apricot,white] = h.writes[0].variants[0].colors;
+  assert.deepEqual(black.sizes.slice(0,7),draftRows);
+  assert.equal(apricot.sizes[0].name, 'L');
+  assert.deepEqual(white.sizes, [{id:'unfinished',name:'',sizeCode:'L'}]);
+});
+
+test('editing a draft into a ready size clears the previous source and rejects invalid measurements', async t => {
+  const template = storedTemplate(), colors = template.variants[0].colors;
+  colors[0].sizes = [{id:'draft-s',name:''}];
+  colors.push({id:'white',name:'白色',hex:'#FFFFFF',colorCode:'WH',sizes:[{id:'m',name:'M'}]});
+  const h = await workspace(t, {template});
+  const chart = h.get('[data-color-id="black"]'), select = chart.querySelector('select');
+  const action = chart.querySelector('.ct-size-toolbar button:last-child');
+  assert.equal(select.value,'white');
+  h.input(chart.querySelector('input'), 'S');
+  assert.equal(action.textContent,'复制尺码');
+  assert.equal(select.value,'');
+  assert.equal(action.disabled,true);
+  const chest = chart.querySelector('input[type="number"]');
+  for (const value of ['-2','1000','90.001']) {
+    h.input(chest,value);
+    assert.match(chart.querySelector('summary').textContent,/尺码（0）/);
+    assert.equal(action.textContent,'沿用尺码');
+  }
+  h.input(chest,'98.01');
+  assert.equal(action.textContent,'复制尺码');
+  assert.equal(select.value,'');
+  assert.match(chart.querySelector('summary').textContent,/尺码（1）/);
+});
+
 test('color size edits and copies preserve independent rows and legacy shared sizes after reload', async t => {
   const template = storedTemplate();
   const variant = template.variants[0];

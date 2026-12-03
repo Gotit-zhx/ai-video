@@ -108,6 +108,8 @@
 }
 @container (max-width: 600px) {
   #capture-template-workspace .ct-size-row { grid-template-columns: repeat(2, minmax(0, 1fr)) 30px; }
+  #capture-template-workspace .ct-size-row label:nth-of-type(odd) { grid-column: 1; }
+  #capture-template-workspace .ct-size-row label:nth-of-type(even) { grid-column: 2; }
   #capture-template-workspace .ct-size-row button { grid-column: 3; grid-row: 1; }
 }
 #capture-template-workspace .ct-empty-list{padding:18px 5px;color:var(--muted);font-size:12px}
