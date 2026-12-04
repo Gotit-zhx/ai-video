@@ -1,12 +1,61 @@
-import { streamSimple } from "@earendil-works/pi-ai/api/openai-completions";
+import { createWatchModelTransport } from "./watch-model-transport.js";
 import { Agent } from "@earendil-works/pi-agent-core";
 import { jsonrepair } from "jsonrepair";
 import { recruitmentModel } from "./recruitment-analysis.js";
 
-export async function generateListingTitle(body, { stream = streamSimple, signal } = {}) {
+const failures = {
+  TITLE_INVALID_INPUT: [422, "请检查标题所用的商品主图和资料后重试"],
+  TITLE_MODEL_CONFIGURATION: [409, "标题模型配置或接口参数不可用，请检查驱动模型"],
+  TITLE_MODEL_AUTHENTICATION: [409, "标题模型鉴权失败，请检查驱动模型的密钥和访问权限"],
+  TITLE_VISION_UNSUPPORTED: [409, "标题模型不支持图片，请选择支持看图的驱动模型"],
+  TITLE_RATE_LIMITED: [429, "标题模型请求过于频繁，请稍后重试"],
+  TITLE_TIMEOUT: [504, "标题模型响应超时，请稍后重试"],
+  TITLE_SERVICE_UNAVAILABLE: [503, "标题模型服务暂时不可用，请稍后重试"],
+  TITLE_INVALID_RESULT: [422, "标题模型没有返回有效的商品标题，请重新生成"],
+  TITLE_CONTENT_REJECTED: [422, "标题模型拒绝处理本次商品资料，请核对图片与描述"]
+};
+
+const transportCodes = {
+  CHAT_INVALID_CONFIGURATION: "TITLE_MODEL_CONFIGURATION",
+  CHAT_MODEL_UNAVAILABLE: "TITLE_MODEL_CONFIGURATION",
+  CHAT_PARAMETERS_REJECTED: "TITLE_MODEL_CONFIGURATION",
+  CHAT_AUTHENTICATION_FAILED: "TITLE_MODEL_AUTHENTICATION",
+  CHAT_VISION_UNSUPPORTED: "TITLE_VISION_UNSUPPORTED",
+  CHAT_RATE_LIMITED: "TITLE_RATE_LIMITED",
+  CHAT_TIMEOUT: "TITLE_TIMEOUT",
+  WATCH_UPSTREAM_IDLE: "TITLE_TIMEOUT",
+  CHAT_INVALID_RESPONSE: "TITLE_INVALID_RESULT",
+  CHAT_OUTPUT_TRUNCATED: "TITLE_INVALID_RESULT",
+  CHAT_INVALID_TOOL_CALL: "TITLE_INVALID_RESULT",
+  CHAT_CONTENT_FILTERED: "TITLE_CONTENT_REJECTED"
+};
+
+function fail(code) {
+  const error = new Error(failures[code][1]);
+  error.failureCode = code;
+  throw error;
+}
+
+// Only fixed messages cross the HTTP boundary. Model output and provider errors can contain private data.
+export function listingTitleFailure(error) {
+  const raw = error?.failureCode;
+  let code = "TITLE_SERVICE_UNAVAILABLE";
+  if (Object.hasOwn(failures, raw)) code = raw;
+  else if (Object.hasOwn(transportCodes, raw)) code = transportCodes[raw];
+  else if (raw === "CHAT_UPSTREAM_FAILED") {
+    if ([408, 504].includes(error.upstreamStatus)) code = "TITLE_TIMEOUT";
+    else if (error.upstreamStatus === 413) code = "TITLE_INVALID_INPUT";
+    else if ([404, 405, 415].includes(error.upstreamStatus)) code = "TITLE_MODEL_CONFIGURATION";
+  }
+  const [status, message] = failures[code];
+  return {status, payload: {failureCode: code, message, retryable: status === 429 || status >= 500}};
+}
+
+export async function generateListingTitle(body, { signal, dispatcher } = {}) {
+  if (signal?.aborted) fail("TITLE_TIMEOUT");
   const supplied = body?.images;
   if (!Array.isArray(supplied) || !supplied.length || supplied.length > 4)
-    throw Error("AI 标题需要商品主图");
+    fail("TITLE_INVALID_INPUT");
   const photos = [...supplied].sort((a,b)=>Number(b?.role === "MAIN")-Number(a?.role === "MAIN"));
   let bytes = 0;
   for (const photo of photos) {
@@ -14,24 +63,31 @@ export async function generateListingTitle(body, { stream = streamSimple, signal
         || typeof photo.data !== "string" || !photo.data.length
         || photo.data.length > 4*Math.ceil(4*1024*1024/3)
         || photo.data.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(photo.data))
-      throw Error("商品图片格式不正确");
+      fail("TITLE_INVALID_INPUT");
     const decoded = Buffer.from(photo.data,"base64");
-    if (!decoded.length || decoded.length > 4*1024*1024) throw Error("商品图片超过大小限制");
+    if (!decoded.length || decoded.length > 4*1024*1024) fail("TITLE_INVALID_INPUT");
     bytes += decoded.length;
   }
-  if (bytes > 8*1024*1024) throw Error("商品图片总大小超过限制");
+  if (bytes > 8*1024*1024) fail("TITLE_INVALID_INPUT");
   // Deliberately omit both the current and original title, including legacy callers' fields.
   const facts = body?.input || {};
   const input = Object.fromEntries(["category","platform","attributes","brand","description","skuOptions"]
     .filter(key=>facts[key] !== undefined).map(key=>[key,facts[key]]));
   input.imageEvidence = photos.map((photo,index)=>({image:index+1,role:index === 0 ? "MAIN" : photo.role || "GALLERY"}));
-  if (JSON.stringify(input).length > 24000) throw Error("商品标题依据超过长度限制");
-  const model = {...recruitmentModel(body.model),input:["text","image"]};
+  if (JSON.stringify(input).length > 24000) fail("TITLE_INVALID_INPUT");
+  let model;
+  try { model = {...recruitmentModel(body.model), input:["text","image"]}; }
+  catch { fail("TITLE_MODEL_CONFIGURATION"); }
+  const config = {...body.model, fallbackModels: (Array.isArray(body.model.fallbackModels) ? body.model.fallbackModels : [])
+    .filter(route => route?.apiFormat === "OPENAI_COMPATIBLE")};
+  let failure;
+  const transport = createWatchModelTransport({config, apiKey: config.apiKey, dispatcher,
+    deadline: Date.now() + 90_000, maxCalls: 1, maxTokens: 1500, allowToolCalls: false, requireStreaming: false,
+    primaryTokenField: model.compat.maxTokensField, reasoningEffort: model.reasoning ? "low" : null, onFailure: error => { failure = error; }});
   const abort = new AbortController();
   let agent;
   const cancel = () => { abort.abort(); agent?.abort(); };
   signal?.addEventListener("abort", cancel, { once: true });
-  if (signal?.aborted) cancel();
   const timer = setTimeout(cancel, 90000);
   try {
     const systemPrompt = `You write accurate English product listing titles for Shopee and TikTok Shop.
@@ -49,9 +105,7 @@ Do not invent stretch, bodycon, fabric, certifications, size, quantity, or brand
 The store's generic marketing description is not product evidence. No HTML, emoji, keyword repetition or commentary.`;
     agent = new Agent({
       initialState: {systemPrompt,model,thinkingLevel:model.reasoning ? "low" : "off",messages:[],tools:[]},
-      streamFn:(selected,context,options)=>stream(selected,context,{
-        ...options,apiKey:body.model.apiKey,maxTokens:1500,maxRetries:0,timeoutMs:90000,signal:abort.signal,
-      }),
+      streamFn:(selected,context,options)=>transport.streamSimple(selected,context,{...options,signal:abort.signal}),
     });
     let invalid = false;
     agent.subscribe(event=>{
@@ -64,13 +118,19 @@ The store's generic marketing description is not product evidence. No HTML, emoj
     });
     await agent.prompt(JSON.stringify(input),photos.map(photo=>({type:"image",data:photo.data,mimeType:photo.mimeType})));
     const done = [...agent.state.messages].reverse().find(message=>message.role === "assistant");
-    if (invalid) throw Error("AI 标题返回了不支持的内容");
+    if (invalid) fail("TITLE_INVALID_RESULT");
+    if (abort.signal.aborted) fail("TITLE_TIMEOUT");
+    if (failure) throw failure;
     if (!done || done.stopReason !== "stop" || done.content.some(block => block.type === "toolCall"))
-      throw Error("AI 标题结果不完整，请重试");
+      fail("TITLE_INVALID_RESULT");
     const text = done.content.filter(block => block.type === "text").map(block => block.text).join("")
       .trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
-    const title = String(JSON.parse(jsonrepair(text)).title || "").replace(/\s+/g, " ").trim();
-    if ([...title].length < 10 || [...title].length > 120 || /[<>\n\r]/.test(title)) throw Error("AI 标题格式不正确，请重试");
+    let value;
+    try { value = JSON.parse(jsonrepair(text)).title; }
+    catch { fail("TITLE_INVALID_RESULT"); }
+    if (typeof value !== "string" || text.length > 8000) fail("TITLE_INVALID_RESULT");
+    const title = value.replace(/\s+/g, " ").trim();
+    if ([...title].length < 10 || [...title].length > 120 || /[<>\n\r]/.test(title)) fail("TITLE_INVALID_RESULT");
     return { title };
   } finally {
     clearTimeout(timer); abort.abort(); signal?.removeEventListener("abort", cancel);

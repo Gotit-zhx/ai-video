@@ -398,6 +398,34 @@ class ProductPublishWorkflowProcessorTest {
         }
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+            "true,0,false,RETRY", "true,2,false,RETRY", "true,3,false,FAILED",
+            "true,0,true,UNCERTAIN", "false,0,false,FAILED"
+    })
+    void onlyTemporaryTitleLimitsBeforeCreateUseTheExistingRetryBudget(boolean classifiedTitle, int retries,
+                                                                        boolean entered, String result) {
+        prepareVideoPendingWorkflow();
+        String id = workflow.getId();
+        when(workflow.getRetryCount()).thenReturn(retries);
+        when(publishAttemptGuard.enterExternalCreateBoundary(id, "worker-1")).thenReturn(true);
+        BusinessException failure = classifiedTitle
+                ? new ProductListingTitleService.TransientTitleException(HttpStatus.TOO_MANY_REQUESTS, "标题模型请求过于频繁")
+                : new BusinessException(HttpStatus.TOO_MANY_REQUESTS, "其他操作限流");
+        when(captureService.publish(eq(capture.getId()), any(), eq("wf-" + id + "-publish"), any(), any()))
+                .thenAnswer(invocation -> {
+                    if (entered) invocation.<ProductPublishingProvider.ExternalCreateBoundary>getArgument(4).enter();
+                    throw failure;
+                });
+        processor.process(id, "worker-1");
+        verify(workflowMapper, org.mockito.Mockito.times("RETRY".equals(result) ? 1 : 0))
+                .retry(eq(id), eq("worker-1"), any(), any(), any());
+        verify(workflowMapper, org.mockito.Mockito.times("FAILED".equals(result) ? 1 : 0))
+                .fail(eq(id), eq("worker-1"), any(), any());
+        verify(workflowMapper, org.mockito.Mockito.times("UNCERTAIN".equals(result) ? 1 : 0))
+                .failUncertainPublication(eq(id), eq("worker-1"), any(), any());
+    }
+
     @Test
     void confirmedTitleRejectionReleasesDuplicateGuardButDoesNotAutoLoop() {
         workflow = runningWorkflow("PUBLISH", 0);

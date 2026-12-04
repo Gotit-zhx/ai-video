@@ -1,6 +1,6 @@
 import http from "node:http";
 import { handleRecruitment } from "./recruitment-analysis.js";
-import { generateListingTitle } from "./product-listing-title.js";
+import { generateListingTitle, listingTitleFailure } from "./product-listing-title.js";
 import { createHash, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm, stat, realpath } from "node:fs/promises";
@@ -3549,8 +3549,19 @@ const server = http.createServer(async (request, response) => {
       }
       const controller = new AbortController();
       response.on("close", () => controller.abort());
-      try { json(response, 200, { result: await generateListingTitle(await readBody(request), { signal: controller.signal }) }); }
-      catch { json(response, 502, { message: "AI 标题生成失败，请检查驱动模型配置后重试" }); }
+      let body;
+      try { body = await readBody(request); }
+      catch {
+        const error = listingTitleFailure({failureCode: "TITLE_INVALID_INPUT"});
+        json(response, error.status, error.payload);
+        return;
+      }
+      try { json(response, 200, { result: await generateListingTitle(body, { signal: controller.signal, dispatcher: PRODUCT_ANALYSIS_DISPATCHER }) }); }
+      catch (cause) {
+        const error = listingTitleFailure(cause);
+        console.warn(`[listing-title] failed code=${error.payload.failureCode} status=${error.status}`);
+        json(response, error.status, error.payload);
+      }
       return;
     }
     if (request.method === "POST" && requestUrl.pathname === "/v1/recruitment/analyze") {

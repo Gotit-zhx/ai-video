@@ -9,6 +9,9 @@ import org.springframework.http.MediaType;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientResponseException;
+import org.springframework.web.client.ResourceAccessException;
+import org.springframework.web.client.RestClientException;
 import tools.jackson.databind.ObjectMapper;
 import java.time.Duration;
 import java.util.LinkedHashMap;
@@ -66,15 +69,58 @@ public class ProductListingTitleService {
                     new BusinessException(HttpStatus.CONFLICT, "请先配置并启用驱动模型以生成商品标题"));
             PiResponse result = pi.post().uri("/v1/product-listing/title").contentType(MediaType.APPLICATION_JSON)
                     .body(Map.of("model", model.driverRequestModel(), "input", input, "images", photos)).retrieve().body(PiResponse.class);
-            String title = result == null || result.result() == null ? "" : String.valueOf(result.result().getOrDefault("title", "")).trim();
-            if (title.codePointCount(0, title.length()) < 10 || title.codePointCount(0, title.length()) > 120 || title.matches("(?s).*[<>\\r\\n].*"))
-                throw new IllegalStateException();
+            Object value = result == null || result.result() == null ? null : result.result().get("title");
+            String title = value instanceof String text ? text.trim() : "";
+            int length = title.codePointCount(0, title.length());
+            if (length < 10 || length > 120 || title.matches("(?s).*[<>\\r\\n].*"))
+                throw invalidTitle();
             return title;
         } catch (BusinessException e) {
             throw e;
-        } catch (Exception e) {
-            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "AI 标题生成失败，请检查驱动模型配置后重试");
+        } catch (RestClientResponseException response) {
+            throw responseFailure(response);
+        } catch (ResourceAccessException unavailable) {
+            throw new TransientTitleException(HttpStatus.SERVICE_UNAVAILABLE, "标题服务连接中断或超时，请稍后重试");
+        } catch (RestClientException invalidResponse) {
+            throw invalidTitle();
+        } catch (RuntimeException unexpected) {
+            throw new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "商品标题生成失败，请重试");
         }
     }
+
+    private BusinessException responseFailure(RestClientResponseException response) {
+        String code = "";
+        try {
+            code = json.readTree(response.getResponseBodyAsByteArray()).path("failureCode").asText("");
+        } catch (RuntimeException ignored) {
+            // Older services and proxies may return unstructured errors.
+        }
+        return switch (code) {
+            case "TITLE_INVALID_INPUT" -> new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "请检查生成标题所用的商品资料和图片");
+            case "TITLE_MODEL_CONFIGURATION" -> new BusinessException(HttpStatus.CONFLICT, "驱动模型配置无效，请检查后再生成标题");
+            case "TITLE_MODEL_AUTHENTICATION" -> new BusinessException(HttpStatus.CONFLICT, "驱动模型认证失败，请检查模型凭据");
+            case "TITLE_VISION_UNSUPPORTED" -> new BusinessException(HttpStatus.CONFLICT, "驱动模型不支持图片输入，请选择支持图片的模型");
+            case "TITLE_CONTENT_REJECTED" -> new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "模型拒绝生成标题，请核对商品资料和图片");
+            case "TITLE_INVALID_RESULT" -> invalidTitle();
+            case "TITLE_RATE_LIMITED" -> new TransientTitleException(HttpStatus.TOO_MANY_REQUESTS, "标题模型请求过于频繁，请稍后重试");
+            case "TITLE_TIMEOUT" -> new TransientTitleException(HttpStatus.GATEWAY_TIMEOUT, "标题生成超时，请稍后重试");
+            case "TITLE_SERVICE_UNAVAILABLE" -> new TransientTitleException(HttpStatus.SERVICE_UNAVAILABLE, "标题服务暂时不可用，请稍后重试");
+            default -> switch (response.getStatusCode().value()) {
+                case 401, 403 -> new BusinessException(HttpStatus.BAD_GATEWAY, "标题服务认证失败，请联系管理员");
+                default -> response.getStatusCode().is5xxServerError()
+                        ? new BusinessException(HttpStatus.BAD_GATEWAY, "标题服务未返回有效结果，请重试")
+                        : new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "商品标题生成失败，请重试");
+            };
+        };
+    }
+
+    private static BusinessException invalidTitle() {
+        return new BusinessException(HttpStatus.UNPROCESSABLE_ENTITY, "模型返回的商品标题格式不正确，请重新生成");
+    }
+
+    static final class TransientTitleException extends BusinessException {
+        TransientTitleException(HttpStatus status, String message) { super(status, message); }
+    }
+
     public record PiResponse(Map<String, Object> result) {}
 }

@@ -937,6 +937,7 @@ public class ProductCaptureService {
             // this provisional audit so the workflow can resume with its existing key.
             // The same exception after ADD_ITEM intent must never enable a create retry.
             if (exception instanceof VideoUploadPendingException pending && !externalCreationEntered[0]) throw pending;
+            if (exception instanceof ProductListingTitleService.TransientTitleException temporary && !externalCreationEntered[0]) throw temporary;
             // Transport failures during media preparation are safe to resume. Roll back
             // the provisional audit, otherwise its FAILED result poisons the same key.
             if (!externalCreationEntered[0] && isRetryableMarketplaceTransport(exception)) {

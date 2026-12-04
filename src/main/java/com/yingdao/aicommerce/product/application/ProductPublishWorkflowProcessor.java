@@ -156,7 +156,7 @@ public class ProductPublishWorkflowProcessor {
                 failUncertain(workflow, worker, exception.getMessage());
                 return;
             }
-            if (exception.getStatus().is5xxServerError()
+            if ((exception.getStatus().is5xxServerError() || exception instanceof ProductListingTitleService.TransientTitleException)
                     && workflow.getRetryCount() < MAX_AUTOMATIC_ATTEMPTS) {
                 retry(workflow, worker, exception.getMessage());
             } else {

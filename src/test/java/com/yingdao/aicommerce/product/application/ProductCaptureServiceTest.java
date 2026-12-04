@@ -1653,8 +1653,15 @@ class ProductCaptureServiceTest {
         assertEquals(1, boundaryCalls.get());
     }
 
-    @Test
-    void transportBeforeItemCreateRollsBackProvisionalPublishAuditForWorkflowRetry() {
+    static java.util.stream.Stream<RuntimeException> temporaryPrePublicationFailures() {
+        return java.util.stream.Stream.of(
+                new com.yingdao.aicommerce.shop.infrastructure.MarketplaceApiException("店铺官方接口请求失败", new java.io.IOException("connection reset")),
+                new ProductListingTitleService.TransientTitleException(HttpStatus.TOO_MANY_REQUESTS, "标题模型请求过于频繁"));
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.MethodSource("temporaryPrePublicationFailures")
+    void transportBeforeItemCreateRollsBackProvisionalPublishAuditForWorkflowRetry(RuntimeException pending) {
         ProductCapture approved = capture("org-a");
         approved.startImageProcessing(); approved.imagesReady(); approved.approve("reviewer-1");
         when(captureMapper.selectOne(any())).thenReturn(approved);
@@ -1662,7 +1669,6 @@ class ProductCaptureServiceTest {
         var provider = mock(com.yingdao.aicommerce.product.application.provider.ProductPublishingProvider.class);
         when(provider.code()).thenReturn("SHOPEE_OFFICIAL_V2");
         when(publishingRegistry.forPlatform("SHOPEE")).thenReturn(provider);
-        var pending = new com.yingdao.aicommerce.shop.infrastructure.MarketplaceApiException("店铺官方接口请求失败", new java.io.IOException("connection reset"));
         when(provider.publish(any(), anyString(), anyString(), any(), any())).thenThrow(pending);
         var manager = mock(org.springframework.transaction.PlatformTransactionManager.class);
         var transaction = new org.springframework.transaction.support.SimpleTransactionStatus();
@@ -1673,7 +1679,7 @@ class ProductCaptureServiceTest {
         var transactionalService = (ProductCaptureService) factory.getProxy();
         var boundaryCalls = new java.util.concurrent.atomic.AtomicInteger();
 
-        assertSame(pending, assertThrows(com.yingdao.aicommerce.shop.infrastructure.MarketplaceApiException.class,
+        assertSame(pending, assertThrows(pending.getClass(),
                 () -> transactionalService.publish(approved.getId(), Map.of("confirmed", true, "destinationPlatform", "SHOPEE", "shopId", "123"),
                         "video-pending-publish", principal("org-a"), boundaryCalls::incrementAndGet)));
 
@@ -1687,8 +1693,9 @@ class ProductCaptureServiceTest {
                         .getAnnotation(org.springframework.transaction.annotation.Transactional.class).propagation());
     }
 
-    @Test
-    void transportAfterItemCreateRemainsFailedAndCannotAuthorizeAnotherCreate() {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.MethodSource("temporaryPrePublicationFailures")
+    void transportAfterItemCreateRemainsFailedAndCannotAuthorizeAnotherCreate(RuntimeException pending) {
         ProductCapture approved = capture("org-a");
         approved.startImageProcessing(); approved.imagesReady(); approved.approve("reviewer-1");
         when(captureMapper.selectOne(any())).thenReturn(approved);
@@ -1698,7 +1705,7 @@ class ProductCaptureServiceTest {
         when(publishingRegistry.forPlatform("SHOPEE")).thenReturn(provider);
         when(provider.publish(any(), anyString(), anyString(), any(), any())).thenAnswer(call -> {
             ((com.yingdao.aicommerce.product.application.provider.ProductPublishingProvider.ExternalCreateBoundary) call.getArgument(4)).enter();
-            throw new com.yingdao.aicommerce.shop.infrastructure.MarketplaceApiException("店铺官方接口请求失败", new java.net.http.HttpTimeoutException("timeout"));
+            throw pending;
         });
         var boundaryCalls = new java.util.concurrent.atomic.AtomicInteger();
         var result = service.publish(approved.getId(), Map.of("confirmed", true, "destinationPlatform", "SHOPEE", "shopId", "123"),

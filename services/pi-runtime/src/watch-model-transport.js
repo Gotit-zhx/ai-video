@@ -36,7 +36,8 @@ export function watchMessages(context) {
   return messages;
 }
 
-export function createWatchModelTransport({ config, apiKey, deadline, dispatcher, onFailure, onActivity, maxCalls = 16, idleTimeoutMs = 120_000, maxTokens = 6500 }) {
+export function createWatchModelTransport({ config, apiKey, deadline, dispatcher, onFailure, onActivity, maxCalls = 16, idleTimeoutMs = 120_000, maxTokens = 6500,
+    allowToolCalls = true, requireStreaming = true, reasoningEffort = "low", primaryTokenField }) {
   let calls = 0;
   return {
     streamSimple(model, context, options = {}) {
@@ -61,7 +62,7 @@ export function createWatchModelTransport({ config, apiKey, deadline, dispatcher
           const request = () => requestChatCompletion({ config, apiKey, maxTokens, messages: watchMessages(context),
             tools: (context.tools || []).map(tool => ({ type: "function", function: {
               name: tool.name, description: tool.description, parameters: tool.parameters
-            } })), allowToolCalls: true, timeoutMs: deadline - Date.now(), dispatcher, requireStreaming: true, allowMissingDone: true, reasoningEffort: "low",
+            } })), allowToolCalls, timeoutMs: deadline - Date.now(), dispatcher, requireStreaming, allowMissingDone: true, reasoningEffort, primaryTokenField,
             signal: options.signal ? AbortSignal.any([options.signal, idleController.signal]) : idleController.signal,
             onActivity: activity => {
               if (activity === "TEXT_STREAMING" || activity === "TOOL_STREAMING" || activity === "REASONING") resetIdle();

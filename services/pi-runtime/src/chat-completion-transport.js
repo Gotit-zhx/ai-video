@@ -72,6 +72,9 @@ function negotiateProfile(status, details, profile) {
 
 function httpError(status, details) {
   const evidence = `${details.code} ${details.message}`;
+  if (/content[_ -]?(?:filter|policy|moderation)|(?:moderation|safety)[_ -]?(?:policy|blocked|rejected)|responsibleaipolicyviolation/i.test(evidence)) {
+    return new ChatCompletionError("模型拒绝处理本次内容", "CHAT_CONTENT_FILTERED", false, { upstreamStatus: status });
+  }
   if (status === 401 || status === 403) {
     return new ChatCompletionError("模型服务认证或访问权限失败", "CHAT_AUTHENTICATION_FAILED", false, { upstreamStatus: status });
   }
@@ -125,6 +128,7 @@ async function readCompletionResponse(response, onTextDelta, onActivity, require
     if (event.usage) usage = event.usage;
     const choice = event.choices?.find(item => item.index === 0) || event.choices?.[0];
     if (!choice) return;
+    if (choice.delta?.refusal) throw new ChatCompletionError("模型拒绝处理本次内容", "CHAT_CONTENT_FILTERED", false);
     if (choice.delta?.reasoning_content || choice.delta?.reasoning) onActivity?.("REASONING");
     const content = choice.delta?.content;
     const delta = typeof content === "string" ? content : Array.isArray(content)
@@ -218,19 +222,21 @@ async function readCompletionResponse(response, onTextDelta, onActivity, require
 
 async function requestSingleChatCompletion({ config, apiKey, messages, maxTokens = 6500,
   timeoutMs = 180_000, dispatcher, fetchImpl = fetch, onTextDelta, onActivity, requireStreaming = false, allowMissingDone = false, reasoningEffort, tools, allowToolCalls = false, signal: externalSignal,
-  idleTimeoutMs, activityTimeoutOnly = false }) {
+  idleTimeoutMs, activityTimeoutOnly = false, primaryTokenField }) {
   const endpoint = chatCompletionEndpoint(config.baseUrl);
   const modelId = String(config.modelId || "").trim();
   if (!modelId || !apiKey) {
     throw new ChatCompletionError("模型 ID 和 API Key 不能为空", "CHAT_INVALID_CONFIGURATION", false);
   }
-  const key = `${endpoint}|${modelId}|${reasoningEffort || "default"}|${createHash("sha256").update(apiKey).digest("hex")}`;
+  const defaultTokenField = primaryTokenField === "max_completion_tokens" ? primaryTokenField : "max_tokens";
+  const key = `${endpoint}|${modelId}|${reasoningEffort || "default"}|${defaultTokenField}|${createHash("sha256").update(apiKey).digest("hex")}`;
   const cached = compatibilityCache.get(key);
   if (cached && cached.expiresAt <= Date.now()) compatibilityCache.delete(key);
-  // Use the minimal Chat Completions contract regardless of model name. Some
-  // compatible gateways accept newer token parameters but fail for real output
-  // budgets. Only an explicit parameter rejection selects the alternative.
-  let profile = cached?.expiresAt > Date.now() ? cached.profile : { tokenField: "max_tokens", reasoningEffort };
+  // Isolate callers' token profiles. A token field accepted for a short title
+  // can still be rejected for the larger budgets used by analysis requests.
+  let profile = cached?.expiresAt > Date.now() ? cached.profile : {
+    tokenField: defaultTokenField, reasoningEffort
+  };
   const visited = new Set();
   if (activityTimeoutOnly && !(Number.isFinite(idleTimeoutMs) && idleTimeoutMs > 0)) {
     throw new ChatCompletionError("活动超时模式需要有效的空闲超时", "CHAT_INVALID_CONFIGURATION", false);
@@ -281,14 +287,19 @@ async function requestSingleChatCompletion({ config, apiKey, messages, maxTokens
     }
     if (!response.ok) {
       const details = errorDetails(body);
+      const error = httpError(response.status, details);
+      if (error.failureCode === "CHAT_CONTENT_FILTERED") throw error;
       const next = negotiateProfile(response.status, details, profile);
       if (next && attempt < 1 && !visited.has(JSON.stringify(next))) {
         profile = next;
         continue;
       }
-      throw httpError(response.status, details);
+      throw error;
     }
     const choice = parsed?.choices?.[0];
+    if (choice?.message?.refusal) throw new ChatCompletionError("模型拒绝处理本次内容", "CHAT_CONTENT_FILTERED", false);
+    if (!allowToolCalls && ["tool_calls", "function_call"].includes(choice?.finish_reason))
+      throw new ChatCompletionError("此模型请求不允许调用工具", "CHAT_INVALID_TOOL_CALL", false);
     const isToolCall = allowToolCalls && choice?.finish_reason === "tool_calls";
     if (choice?.finish_reason !== "stop" && !isToolCall) {
       const reason = choice?.finish_reason;
@@ -361,6 +372,7 @@ export async function requestChatCompletion(options) {
     const routeSignal = signal ? AbortSignal.any([signal, firstActivity.signal]) : firstActivity.signal;
     try {
       const result = await requestSingleChatCompletion({ ...options, config: route, apiKey: route.apiKey,
+        primaryTokenField: index === 0 ? options.primaryTokenField : undefined,
         ...(activityTimeoutOnly ? {} : { timeoutMs: remaining }),
         idleTimeoutMs: index > 0 ? options.fallbackIdleTimeoutMs ?? options.idleTimeoutMs : options.idleTimeoutMs,
         signal: routeSignal,
@@ -374,7 +386,8 @@ export async function requestChatCompletion(options) {
       return { ...result, modelId: route.modelId, fallbackUsed: index > 0 };
     } catch (error) {
       if (index === routes.length - 1 || emittedToolCalls || (emittedText && !canDiscardInternalPartial)
-          || signal?.aborted || !FALLBACK_FAILURES.has(error.failureCode)) throw error;
+          || signal?.aborted || !FALLBACK_FAILURES.has(error.failureCode)
+          || (error.failureCode === "CHAT_UPSTREAM_FAILED" && !error.retryable)) throw error;
       onActivity?.("SWITCHING_MODEL");
     } finally {
       clearTimeout(firstActivityTimer);
