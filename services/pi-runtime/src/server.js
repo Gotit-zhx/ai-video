@@ -1,6 +1,6 @@
 import http from "node:http";
 import { handleRecruitment } from "./recruitment-analysis.js";
-import { generateListingTitle, listingTitleFailure } from "./product-listing-title.js";
+import { generateListingTitle, listingTitleDiagnostic, listingTitleFailure } from "./product-listing-title.js";
 import { createHash, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm, stat, realpath } from "node:fs/promises";
@@ -3559,7 +3559,7 @@ const server = http.createServer(async (request, response) => {
       try { json(response, 200, { result: await generateListingTitle(body, { signal: controller.signal, dispatcher: PRODUCT_ANALYSIS_DISPATCHER }) }); }
       catch (cause) {
         const error = listingTitleFailure(cause);
-        console.warn(`[listing-title] failed code=${error.payload.failureCode} status=${error.status}`);
+        console.warn(`[listing-title] failed code=${error.payload.failureCode} status=${error.status} diagnostic=${JSON.stringify(listingTitleDiagnostic(cause))}`);
         json(response, error.status, error.payload);
       }
       return;

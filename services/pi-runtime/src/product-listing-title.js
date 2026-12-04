@@ -30,9 +30,29 @@ const transportCodes = {
   CHAT_CONTENT_FILTERED: "TITLE_CONTENT_REJECTED"
 };
 
-function fail(code) {
+const loggedTransportCodes = new Set([...Object.keys(transportCodes), "CHAT_NETWORK_INTERRUPTED",
+  "CHAT_INCOMPLETE_RESPONSE", "CHAT_EMPTY_RESPONSE", "CHAT_UPSTREAM_FAILED", "CHAT_STREAM_REQUIRED", "WATCH_BUDGET_EXCEEDED"]);
+const loggedFinishReasons = new Set(["stop", "length", "content_filter", "tool_calls", "function_call"]);
+
+export function listingTitleDiagnostic(error) {
+  const details = {};
+  if (loggedTransportCodes.has(error?.failureCode)) details.transportCode = error.failureCode;
+  const status = error?.upstreamStatus;
+  if (Number.isInteger(status) && status >= 400 && status <= 599) details.upstreamStatus = status;
+  const summary = error?.streamSummary;
+  if (summary) {
+    if (summary.finishReason == null) details.finishReason = "missing";
+    else if (loggedFinishReasons.has(summary.finishReason)) details.finishReason = summary.finishReason;
+    if (Number.isSafeInteger(summary.replyCharacters) && summary.replyCharacters >= 0)
+      details.replyCharacters = summary.replyCharacters;
+  }
+  return details;
+}
+
+function fail(code, streamSummary) {
   const error = new Error(failures[code][1]);
   error.failureCode = code;
+  if (streamSummary) error.streamSummary = streamSummary;
   throw error;
 }
 
@@ -83,6 +103,7 @@ export async function generateListingTitle(body, { signal, dispatcher } = {}) {
   let failure;
   const transport = createWatchModelTransport({config, apiKey: config.apiKey, dispatcher,
     deadline: Date.now() + 90_000, maxCalls: 1, maxTokens: 1500, allowToolCalls: false, requireStreaming: false,
+    fallbackOnPartialResponse: true, maxReplyCharacters: 8000,
     primaryTokenField: model.compat.maxTokensField, reasoningEffort: model.reasoning ? "low" : null, onFailure: error => { failure = error; }});
   const abort = new AbortController();
   let agent;
@@ -125,12 +146,13 @@ The store's generic marketing description is not product evidence. No HTML, emoj
       fail("TITLE_INVALID_RESULT");
     const text = done.content.filter(block => block.type === "text").map(block => block.text).join("")
       .trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+    const streamSummary = {finishReason: done.stopReason, replyCharacters: text.length};
     let value;
     try { value = JSON.parse(jsonrepair(text)).title; }
-    catch { fail("TITLE_INVALID_RESULT"); }
-    if (typeof value !== "string" || text.length > 8000) fail("TITLE_INVALID_RESULT");
+    catch { fail("TITLE_INVALID_RESULT", streamSummary); }
+    if (typeof value !== "string" || text.length > 8000) fail("TITLE_INVALID_RESULT", streamSummary);
     const title = value.replace(/\s+/g, " ").trim();
-    if ([...title].length < 10 || [...title].length > 120 || /[<>\n\r]/.test(title)) fail("TITLE_INVALID_RESULT");
+    if ([...title].length < 10 || [...title].length > 120 || /[<>\n\r]/.test(title)) fail("TITLE_INVALID_RESULT", streamSummary);
     return { title };
   } finally {
     clearTimeout(timer); abort.abort(); signal?.removeEventListener("abort", cancel);

@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import {requestChatCompletion} from '../src/chat-completion-transport.js';
-import {generateListingTitle, listingTitleFailure} from '../src/product-listing-title.js';
+import {generateListingTitle, listingTitleDiagnostic, listingTitleFailure} from '../src/product-listing-title.js';
 const input={originalTitle:'Misleading phone title that must not reach the model',category:'Women > T-shirts',
   description:'Cotton knit tee',attributes:{'Neckline':'Others'},skuOptions:[{Color:'Black'}]};
 const images=[{role:'MAIN',mimeType:'image/png',data:'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jL1sAAAAASUVORK5CYII='}];
@@ -67,8 +67,9 @@ async function driverFixture(t, rejectOrComplete) {
     const payload = JSON.parse(raw);
     calls.push(payload);
     const [status, response] = rejectOrComplete(payload);
-    res.writeHead(status, {"Content-Type":"application/json"});
-    res.end(JSON.stringify(response));
+    const sse = typeof response === "string";
+    res.writeHead(status, {"Content-Type":sse ? "text/event-stream" : "application/json"});
+    res.end(sse ? response : JSON.stringify(response));
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise(resolve => server.close(resolve)));
@@ -157,4 +158,60 @@ test("a title's token parameters do not change another caller's first request", 
   assert.equal(calls[0].max_completion_tokens, 1500);
   assert.equal(calls[1].max_tokens, 6500);
   assert.equal(calls[1].max_completion_tokens, undefined);
+});
+
+const frame = (delta, finish = null) => `data: ${JSON.stringify({choices:[{delta,finish_reason:finish}]})}\n\n`;
+
+test("discard a private partial title on interruption and return only the complete standby title", async t => {
+  for (const broken of [frame({content:'{"title":"private partial'}), frame({content:""},"stop")]) {
+    const {config,calls} = await driverFixture(t, req => req.model === "first"
+      ? [200,broken] : [200,successfulTitle]);
+    const result = await generateListingTitle({input,images,model:{...config,fallbackModels:[{...config,modelId:"standby"}]}});
+    assert.equal(result.title,"Women Floral Short Sleeve T-shirt");
+    assert.deepEqual(calls.map(c=>c.model),["first","standby"]);
+    assert.deepEqual(calls[0].messages,calls[1].messages);
+  }
+});
+
+test("incomplete SSE framing cannot mask an explicit rejection or invalid output and trigger another route", async t => {
+  for (const [broken,code] of [
+    [frame({content:"x"},"content_filter"),"TITLE_CONTENT_REJECTED"],
+    [frame({content:"x"})+frame({refusal:"sensitive-vendor-text"}),"TITLE_CONTENT_REJECTED"],
+    [frame({content:[{type:"refusal",refusal:"sensitive-vendor-text"}]}),"TITLE_CONTENT_REJECTED"],
+    [{choices:[{message:{content:[{type:"refusal",refusal:"private"}]},finish_reason:"stop"}]},"TITLE_CONTENT_REJECTED"],
+    [frame({content:"x"},"length"),"TITLE_INVALID_RESULT"],
+    [frame({content:"x"},"vendor-secret-reason"),"TITLE_INVALID_RESULT"],
+    [frame({function_call:{arguments:"{}"}}),"TITLE_INVALID_RESULT"],
+    [frame({content:"x".repeat(8001)}),"TITLE_INVALID_RESULT"],
+    [frame({content:"x"})+"data: oops\n\n","TITLE_INVALID_RESULT"],
+    [{error:{code:"content_policy_violation",message:"private rejection"}},"TITLE_CONTENT_REJECTED"]
+  ]) {
+    const {config,calls} = await driverFixture(t, req => req.model === "first" ? [200,broken] : [200,successfulTitle]);
+    await assert.rejects(generateListingTitle({input,images,model:{...config,fallbackModels:[{...config,modelId:"standby"}]}}), err => {
+      assert.equal(listingTitleFailure(err).payload.failureCode,code);
+      return true;
+    });
+    assert.equal(calls.length,1);
+  }
+});
+
+test("failed title diagnostics distinguish upstream errors, missing finish, empty and truncated responses", async t => {
+  for (const [response, expected] of [
+    [[502,{error:{message:"private-vendor-body"}}], {transportCode:"CHAT_UPSTREAM_FAILED",upstreamStatus:502}],
+    [[200,frame({content:"secret"})],{transportCode:"CHAT_INCOMPLETE_RESPONSE",finishReason:"missing",replyCharacters:6}],
+    [[200,frame({content:""},"stop")], {transportCode:"CHAT_EMPTY_RESPONSE",finishReason:"stop",replyCharacters:0}],
+    [[200,frame({content:"cut"},"length")], {transportCode:"CHAT_OUTPUT_TRUNCATED",finishReason:"length",replyCharacters:3}],
+    [[200,frame({content:"cut"},"private-vendor-reason")], {transportCode:"CHAT_INVALID_RESPONSE",replyCharacters:3}],
+    [[200,{choices:[{message:{content:"oops"},finish_reason:"stop"}]}],{finishReason:"stop",replyCharacters:4}]
+  ]) {
+    const {config,calls} = await driverFixture(t, () => response);
+    await assert.rejects(generateListingTitle({input,images,model:config}), error => {
+      assert.deepEqual(listingTitleDiagnostic(error),expected);
+      assert.equal(listingTitleFailure(error).payload.upstreamStatus,undefined);
+      return true;
+    });
+    assert.equal(calls.length,1);
+  }
+  assert.deepEqual(listingTitleDiagnostic({failureCode:"private-provider-key", upstreamStatus:700,
+    streamSummary:{finishReason:"private-finish",replyCharacters:"private-count"},message:"private-vendor-body"}),{});
 });

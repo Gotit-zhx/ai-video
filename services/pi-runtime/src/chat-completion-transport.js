@@ -12,6 +12,7 @@ export class ChatCompletionError extends Error {
     this.retryable = retryable;
     this.statusCode = 502;
     if (upstreamStatus !== undefined) this.upstreamStatus = upstreamStatus;
+    if (cause?.streamSummary) this.streamSummary = cause.streamSummary;
   }
 }
 
@@ -90,10 +91,24 @@ function httpError(status, details) {
   if ([400, 422].includes(status)) {
     return new ChatCompletionError(`模型服务拒绝请求参数（${status}），请检查该模型的接口兼容性`, "CHAT_PARAMETERS_REJECTED", false, { upstreamStatus: status });
   }
-  return new ChatCompletionError(`模型请求失败 ${status}`, "CHAT_UPSTREAM_FAILED", status >= 500 || status === 408, { upstreamStatus: status });
+  const message = status ? `模型请求失败 ${status}` : "模型返回错误响应";
+  return new ChatCompletionError(message, "CHAT_UPSTREAM_FAILED", !status || status >= 500 || status === 408, { upstreamStatus: status });
 }
 
-async function readCompletionResponse(response, onTextDelta, onActivity, requireStreaming, allowMissingDone) {
+function hasRefusal(message) {
+  return message?.refusal || (Array.isArray(message?.content) && message.content.some(part => part?.type === "refusal"));
+}
+
+function validateFinish(reason, allowToolCalls) {
+  if (reason == null || reason === "stop" || (allowToolCalls && reason === "tool_calls")) return;
+  if (reason === "content_filter") throw new ChatCompletionError("模型拒绝处理本次内容", "CHAT_CONTENT_FILTERED", false);
+  if (reason === "length") throw new ChatCompletionError("模型响应未正常结束（finish_reason=length）", "CHAT_OUTPUT_TRUNCATED", false);
+  if (reason === "tool_calls" || reason === "function_call")
+    throw new ChatCompletionError("此模型请求不允许调用工具", "CHAT_INVALID_TOOL_CALL", false);
+  throw new ChatCompletionError("模型返回无效的结束标记", "CHAT_INVALID_RESPONSE", false);
+}
+
+async function readCompletionResponse(response, onTextDelta, onActivity, requireStreaming, allowMissingDone, allowToolCalls, maxReplyCharacters, rejectToolDeltas) {
   if (!/text\/event-stream/i.test(response.headers?.get("content-type") || "")) {
     onActivity?.("BUFFERED_RESPONSE");
     if (requireStreaming) {
@@ -124,11 +139,14 @@ async function readCompletionResponse(response, onTextDelta, onActivity, require
     if (!event || typeof event !== "object" || Array.isArray(event)) {
       throw new ChatCompletionError("模型流式事件格式无效", "CHAT_INVALID_RESPONSE", true);
     }
-    if (type === "error" || event.error || event.type === "error") throw httpError(502, errorDetails(raw));
+    if (type === "error" || event.error || event.type === "error") throw httpError(undefined, errorDetails(raw));
     if (event.usage) usage = event.usage;
     const choice = event.choices?.find(item => item.index === 0) || event.choices?.[0];
     if (!choice) return;
-    if (choice.delta?.refusal) throw new ChatCompletionError("模型拒绝处理本次内容", "CHAT_CONTENT_FILTERED", false);
+    if (choice.finish_reason != null) finishReason = choice.finish_reason;
+    if (rejectToolDeltas && (choice.delta?.function_call || choice.delta?.tool_calls?.length))
+      throw new ChatCompletionError("此模型请求不允许调用工具", "CHAT_INVALID_TOOL_CALL", false);
+    if (hasRefusal(choice.delta)) throw new ChatCompletionError("模型拒绝处理本次内容", "CHAT_CONTENT_FILTERED", false);
     if (choice.delta?.reasoning_content || choice.delta?.reasoning) onActivity?.("REASONING");
     const content = choice.delta?.content;
     const delta = typeof content === "string" ? content : Array.isArray(content)
@@ -136,6 +154,8 @@ async function readCompletionResponse(response, onTextDelta, onActivity, require
     if (delta) {
       onActivity?.("TEXT_STREAMING");
       reply += delta;
+      if (reply.length > maxReplyCharacters)
+        throw new ChatCompletionError("模型响应超过长度限制", "CHAT_INVALID_RESPONSE", false);
       onTextDelta?.(delta);
     }
     if (choice.delta?.tool_calls?.length) onActivity?.("TOOL_STREAMING");
@@ -157,7 +177,7 @@ async function readCompletionResponse(response, onTextDelta, onActivity, require
         argumentFragments.set(call.index, fragments);
       }
     }
-    if (choice.finish_reason) finishReason = choice.finish_reason;
+    validateFinish(finishReason, allowToolCalls);
   };
   const consumeLine = line => {
     if (!line) { consumeEvent(); return; }
@@ -191,6 +211,9 @@ async function readCompletionResponse(response, onTextDelta, onActivity, require
       buffer += decoder.decode(next.value, { stream: true });
       drainLines();
     }
+  } catch (error) {
+    error.streamSummary = {finishReason, replyCharacters:reply.length};
+    throw error;
   } finally {
     await reader.cancel().catch(() => {});
     reader.releaseLock();
@@ -222,7 +245,7 @@ async function readCompletionResponse(response, onTextDelta, onActivity, require
 
 async function requestSingleChatCompletion({ config, apiKey, messages, maxTokens = 6500,
   timeoutMs = 180_000, dispatcher, fetchImpl = fetch, onTextDelta, onActivity, requireStreaming = false, allowMissingDone = false, reasoningEffort, tools, allowToolCalls = false, signal: externalSignal,
-  idleTimeoutMs, activityTimeoutOnly = false, primaryTokenField }) {
+  idleTimeoutMs, activityTimeoutOnly = false, primaryTokenField, maxReplyCharacters = Infinity, rejectToolDeltas = false }) {
   const endpoint = chatCompletionEndpoint(config.baseUrl);
   const modelId = String(config.modelId || "").trim();
   if (!modelId || !apiKey) {
@@ -275,7 +298,7 @@ async function requestSingleChatCompletion({ config, apiKey, messages, maxTokens
         ...(dispatcher ? { dispatcher } : {}), signal
       });
       if (response.ok) {
-        parsed = await readCompletionResponse(response, onTextDelta, reportActivity, requireStreaming, allowMissingDone);
+        parsed = await readCompletionResponse(response, onTextDelta, reportActivity, requireStreaming, allowMissingDone, allowToolCalls, maxReplyCharacters, rejectToolDeltas);
         resetIdleTimeout();
       } else body = await response.text();
     } catch (cause) {
@@ -296,22 +319,31 @@ async function requestSingleChatCompletion({ config, apiKey, messages, maxTokens
       }
       throw error;
     }
-    const choice = parsed?.choices?.[0];
-    if (choice?.message?.refusal) throw new ChatCompletionError("模型拒绝处理本次内容", "CHAT_CONTENT_FILTERED", false);
-    if (!allowToolCalls && ["tool_calls", "function_call"].includes(choice?.finish_reason))
-      throw new ChatCompletionError("此模型请求不允许调用工具", "CHAT_INVALID_TOOL_CALL", false);
-    const isToolCall = allowToolCalls && choice?.finish_reason === "tool_calls";
-    if (choice?.finish_reason !== "stop" && !isToolCall) {
-      const reason = choice?.finish_reason;
-      const failureCode = reason === "length" ? "CHAT_OUTPUT_TRUNCATED"
-        : reason === "content_filter" ? "CHAT_CONTENT_FILTERED" : "CHAT_INCOMPLETE_RESPONSE";
-      throw new ChatCompletionError(`模型响应未正常结束（finish_reason=${String(reason || "missing")}）`,
-        failureCode, !["length", "content_filter", "tool_calls", "function_call"].includes(reason));
-    }
+    if (parsed?.error) throw httpError(undefined, errorDetails(JSON.stringify(parsed.error)));
+    if (!Array.isArray(parsed?.choices))
+      throw new ChatCompletionError("模型响应缺少 choices 字段", "CHAT_INVALID_RESPONSE", false);
+    const choice = parsed.choices[0];
+    if (choice != null && typeof choice !== "object")
+      throw new ChatCompletionError("模型响应的 choice 格式无效", "CHAT_INVALID_RESPONSE", false);
+    const reason = choice?.finish_reason;
     const content = choice?.message?.content;
     const reply = (Array.isArray(content)
       ? content.map(part => typeof part === "string" ? part : String(part?.text || "")).join("")
       : typeof content === "string" ? content : "").trim();
+    const isToolCall = allowToolCalls && reason === "tool_calls";
+    try {
+      if (hasRefusal(choice?.message)) throw new ChatCompletionError("模型拒绝处理本次内容", "CHAT_CONTENT_FILTERED", false);
+      validateFinish(reason, allowToolCalls);
+      if (reply.length > maxReplyCharacters || (content != null && typeof content !== "string" && !Array.isArray(content)))
+        throw new ChatCompletionError("模型正文格式无效或超过长度限制", "CHAT_INVALID_RESPONSE", false);
+      if (!allowToolCalls && (choice?.message?.function_call || choice?.message?.tool_calls?.length))
+        throw new ChatCompletionError("此模型请求不允许调用工具", "CHAT_INVALID_TOOL_CALL", false);
+      if (!reason) throw new ChatCompletionError("模型响应缺少结束标记", "CHAT_INCOMPLETE_RESPONSE", true);
+      if (!reply && !isToolCall) throw new ChatCompletionError("模型请求没有返回有效结果", "CHAT_EMPTY_RESPONSE", true);
+    } catch (error) {
+      error.streamSummary = {finishReason: reason, replyCharacters: reply.length};
+      throw error;
+    }
     const toolCalls = choice?.message?.tool_calls || [];
     if (isToolCall && (!Array.isArray(toolCalls) || !toolCalls.length || toolCalls.length > 64
         || Array.from(toolCalls).some(call => typeof call?.id !== "string" || !call.id.trim() || call.type !== "function"
@@ -322,7 +354,6 @@ async function requestSingleChatCompletion({ config, apiKey, messages, maxTokens
     if (!isToolCall && toolCalls.length) {
       throw new ChatCompletionError("工具调用缺少正确结束标记", "CHAT_INVALID_TOOL_CALL", false);
     }
-    if (!reply && !isToolCall) throw new ChatCompletionError("模型请求没有返回有效结果", "CHAT_EMPTY_RESPONSE", true);
     if (compatibilityCache.size >= CACHE_LIMIT && !compatibilityCache.has(key)) {
       compatibilityCache.delete(compatibilityCache.keys().next().value);
     }

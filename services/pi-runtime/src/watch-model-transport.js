@@ -37,7 +37,7 @@ export function watchMessages(context) {
 }
 
 export function createWatchModelTransport({ config, apiKey, deadline, dispatcher, onFailure, onActivity, maxCalls = 16, idleTimeoutMs = 120_000, maxTokens = 6500,
-    allowToolCalls = true, requireStreaming = true, reasoningEffort = "low", primaryTokenField }) {
+    allowToolCalls = true, requireStreaming = true, reasoningEffort = "low", primaryTokenField, fallbackOnPartialResponse = false, maxReplyCharacters }) {
   let calls = 0;
   return {
     streamSimple(model, context, options = {}) {
@@ -68,7 +68,8 @@ export function createWatchModelTransport({ config, apiKey, deadline, dispatcher
               if (activity === "TEXT_STREAMING" || activity === "TOOL_STREAMING" || activity === "REASONING") resetIdle();
               onActivity?.(activity);
             },
-            onTextDelta: delta => {
+            fallbackOnPartialResponse, maxReplyCharacters, rejectToolDeltas: fallbackOnPartialResponse && !allowToolCalls,
+            onTextDelta: fallbackOnPartialResponse ? undefined : delta => {
               assistant.content[0].text += delta;
               stream.push({ type: "text_delta", contentIndex: 0, delta, partial: assistant });
             } });
