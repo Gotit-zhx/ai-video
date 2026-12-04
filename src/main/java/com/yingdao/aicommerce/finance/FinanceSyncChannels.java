@@ -11,6 +11,7 @@ final class FinanceSyncChannels {
     static void enable(FinanceRepository repo,Scope owner,String shopId,String platform){
         var channels=new ArrayList<>(List.of("ORDER","ORDER_LIVE","ORDER_REPAIR","REFUND","SETTLEMENT"));
         if("TIKTOK_SHOP".equals(platform))channels.add("PENDING");
+        if("SHOPEE".equals(platform))channels.add(FinanceShopeeWalletSync.CHANNEL);
         for(String channel:channels){
             repo.jdbc().update("""
                 INSERT IGNORE INTO finance_sync_states(organization_id,user_id,shop_id,channel)

@@ -145,3 +145,10 @@
 .fi-task-tabs button[aria-pressed="true"]{background:var(--fi-soft,#edf2ff);color:var(--fi-blue,#244c90)}
 .fi-page-task{display:grid;gap:4px;padding:8px 0;border-top:1px solid var(--fi-border)}
 .fi-page-task-caption{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:6px}
+
+.fi-wallet-metrics{grid-template-columns:repeat(3,minmax(0,1fr))}
+.fi-wallet-metrics .fi-metric-value{overflow-wrap:anywhere}
+@media(max-width:480px){
+  .fi-wallet-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .fi-wallet-metrics .fi-metric:first-child{grid-column:1/-1}
+}
