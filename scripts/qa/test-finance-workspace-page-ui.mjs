@@ -16,7 +16,9 @@ w.api=async path=>{
   if(u.pathname.endsWith('/workspace/status'))return {data:{revision:statusRevision,status:statusState,operations:{settlementCalculation:{status:'COMPLETE'},costState:{rebuilding:false,hasProductJobs:false},sync:[]}}};
   if(!u.pathname.endsWith('/workspace/query'))throw Error('Page must not wait for a separate overview or record request: '+u.pathname);
   if(hold){hold=false;await new Promise(r=>release=r);}
-  const context=fixture.overview(q);context.settlementCalculation={status:'RUNNING',processed:1,total:5};context.productCosts={scope:'SETTLED_ORDER',processing:true,productProcessing:true,total:{ready_count:1,pending_count:0,amount_cny:12,known_amount_cny:12},shops:[]};const records={...fixture.records(q),page:Number(q.page||1),pageSize:50,total:100};
+  const context=fixture.overview(q);
+  context.fees=[{category:'交易手续费',amount:37473.73,records:2},{category:'平台运费补贴',amount:-66893.17,records:1}];
+  context.settlementCalculation={status:'RUNNING',processed:1,total:5};context.productCosts={scope:'SETTLED_ORDER',processing:true,productProcessing:true,total:{ready_count:1,pending_count:0,amount_cny:12,known_amount_cny:12},shops:[]};const records={...fixture.records(q),page:Number(q.page||1),pageSize:50,total:100};
   if(q.view==='ads'&&failPrimary)throw Error('Advertising sources exceed limit');
   if(q.view==='ads')return {data:{...context,readModel:{revision:primaryRevision,status:'READY'},adAccounts:fixture.accounts,adSpend:{items:[],shops:[],groups:[],totals:[],accountFunding:[],total:0,page:1,pageSize:50,filters:{currency:'',displayCurrency:'CNY'}}}};
   return {data:{...context,records,readModel:{revision:q.view==='ads-support'?'v2':'v1',generatedAt:'2026-11-12T00:00:00Z',status:'READY'}}};
@@ -29,6 +31,12 @@ try{
   assert.equal(reads.length,1);assert.equal(reads[0].pathname,'/api/v1/finance/workspace/query');
   assert.equal(reads[0].searchParams.get('interactivePage'),'true','fees use the bounded interactive projection wait');
   assert(d.querySelector('tbody tr'),'fee rows appear from the same response as the summary');
+  const feeBreakdown=d.querySelector('[data-update-key="已结算平台费用构成"]');
+  assert.match(feeBreakdown.textContent,/正数为返还或补贴，负数为扣减/);
+  assert.deepEqual([...feeBreakdown.querySelectorAll('tbody tr')].map(row=>[...row.cells].map(cell=>cell.textContent)),[
+    ['交易手续费','-37,473.73','2'],
+    ['平台运费补贴','66,893.17','1']
+  ]);
   assert(d.body.textContent.includes('结算金额计算中'));assert(d.body.textContent.includes('商品成本计算中'));
   const draft=d.querySelector('.fi-number-search textarea');draft.value='unsent user draft';
   const beforePoll=reads.length;await polls.shift()();

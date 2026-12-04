@@ -21,6 +21,8 @@ public class FinanceLabelCosts {
     final FinanceRepository repo;final FinanceService service;final Path directory;
     final Semaphore uploads=new Semaphore(2);
     long nextFileCleanup;
+    private record ActiveWork(String organizationId,String fileId,String stage){}
+    private volatile ActiveWork activeWork;
     final ScheduledExecutorService worker=Executors.newSingleThreadScheduledExecutor(r->{var t=new Thread(r,"finance-label-invoices");t.setDaemon(true);return t;});
     @Autowired public FinanceLabelCosts(FinanceRepository repo,FinanceService service,
         @Value("${finance.label-import-directory:/data/automation-attachments/finance-label-imports}") String directory){
@@ -188,10 +190,18 @@ public class FinanceLabelCosts {
                 where+=" AND (r.matched_shop_id IS NULL OR r.matched_shop_id NOT IN ("+String.join(",",Collections.nCopies(removed.size(),"?"))+"))";args.addAll(removed);
             }
         }
-        var selection=FinanceRecordSearch.orders(new FinanceRepository.Query(where,args),"r.order_id",query.get("numbers"));
+        boolean gap="true".equals(query.get("gapOnly"));
+        if("true".equals(query.get("checkedOnly")))where+=" AND r.match_checked=TRUE";
+        var sourceFilter=new FinanceRepository.Query(where,args);
+        if(gap)sourceFilter=FinanceLabelReconciliation.invoiceRows(filter,sourceFilter);
+        var selection=FinanceRecordSearch.orders(sourceFilter,"r.order_id",query.get("numbers"));
         String countSource="finance_label_invoice_rows r"+("1=1".equals(selection.where())?" FORCE INDEX(uk_label_file_event)":"");
         var fileArgs=new ArrayList<Object>();fileArgs.add(scope.organizationId());
         String fileWhere="organization_id=? AND status NOT IN ('REMOVED','EXPIRED')";
+        if(gap){
+            fileWhere+=" AND status='READY' AND (period_start IS NULL OR period_start<=?) AND (period_end IS NULL OR period_end>=?)";
+            fileArgs.add(java.sql.Date.valueOf(filter.end()));fileArgs.add(java.sql.Date.valueOf(filter.start()));
+        }
         if(!file.isBlank()){fileWhere+=" AND id=?";fileArgs.add(file);}
         // Only IDs authorized for this organization enter source reads. Count narrow
         // source indexes, then page within each file's primary key in upload order.
@@ -208,7 +218,7 @@ public class FinanceLabelCosts {
             records.addAll(repo.jdbc().queryForList("""
                 SELECT r.import_id,r.source_row,r.order_id,r.shop_hint,r.customer,r.warehouse,r.document_no,r.transaction_date,
                   r.amount_cny,r.match_status,r.match_note,r.matched_shop_id,r.billing_status,r.fee_type,r.source_sheet,
-                  r.unit_price_cny,r.billed_quantity,i.source_name,i.status import_status,
+                  r.unit_price_cny,r.billed_quantity,i.source_name,i.source_type,i.status import_status,
                   COALESCE(NULLIF(c.display_name,''),c.name,'') shop_name,c.platform,c.region,c.group_id,
                   COALESCE(lc.pending_count,0) conflict_count
                 FROM (SELECT r.* FROM finance_label_invoice_rows r FORCE INDEX(PRIMARY) WHERE
@@ -228,18 +238,31 @@ public class FinanceLabelCosts {
             throw new IllegalStateException("Label workspace requires a read-only repeatable-read snapshot");
         var details=sourcePage(scope,filter,query);
         if("true".equals(query.get("detailsOnly")))return details;
+        var period=repo.dashboardLabelPeriod(scope,filter).orElseGet(()->nativePeriod(scope,filter));
+        var result=new LinkedHashMap<String,Object>(details);
+        result.putAll(statusSnapshot(scope,query));
+        result.putAll(Map.of("period",period,
+            "basis","贴单金额取订单费用明细的金额（或仓库账单的操作费），固定人民币。参考号绑定平台订单；重复来源去重，同日同仓正式计费优先于零金额占位。汇总按订单首次结算日期，刷单不计入。"));
+        return result;
+    }
+    Map<String,Object> status(Scope scope){
+        return repo.readSnapshot(10,()->statusSnapshot(scope,Map.of("activity","true")));
+    }
+    private Map<String,Object> statusSnapshot(Scope scope,Map<String,String> query){
         var files=repo.jdbc().queryForList("""
             SELECT id,source_name,status,source_type,customer,currency,period_start,period_end,row_count,matched_count,
               unmatched_count,review_count,billing_failed_count,conflict_count,amount_cny,error_message,created_at,updated_at FROM finance_label_imports
             WHERE organization_id=? AND status<>'REMOVED' ORDER BY created_at DESC,id LIMIT 200
             """,scope.organizationId());
-        var period=repo.dashboardLabelPeriod(scope,filter).orElseGet(()->nativePeriod(scope,filter));
         var states=repo.jdbc().queryForList("SELECT requested_revision,applied_revision,error_message FROM finance_label_state WHERE organization_id=?",scope.organizationId());
         var state=states.isEmpty()?Map.<String,Object>of():states.getFirst();
-        var result=new LinkedHashMap<String,Object>(details);
-        result.putAll(Map.of("files",files,"period",period,"state",state,
-            "processing",number(state.get("requested_revision"))>number(state.get("applied_revision")),
-            "basis","贴单金额取订单费用明细的金额（或仓库账单的操作费），固定人民币。参考号绑定平台订单；重复来源去重，同日同仓正式计费优先于零金额占位。汇总按订单首次结算日期，刷单不计入。"));
+        boolean processing=number(state.get("requested_revision"))>number(state.get("applied_revision"));
+        var result=new LinkedHashMap<String,Object>(Map.of("files",files,"state",state,"processing",processing));
+        if("true".equals(query.get("activity"))){
+            var work=activeWork;
+            result.put("activity",work!=null&&scope.organizationId().equals(work.organizationId())
+                    ?Map.of("stage",work.stage(),"fileId",work.fileId()):Map.of());
+        }
         return result;
     }
     Map<String,Object> nativePeriod(Scope scope,Filter filter){
@@ -295,7 +318,9 @@ public class FinanceLabelCosts {
                 """);
             if(!jobs.isEmpty()){
                 var job=jobs.getFirst();org=text(job.get("organization_id"));id=text(job.get("id"));
-                parse(job,token);
+                activeWork=new ActiveWork(org,id,"READING");
+                try{parse(job,token);}
+                finally{activeWork=null;}
             }
             var scopes=repo.jdbc().queryForList("SELECT organization_id,requested_revision FROM finance_label_state WHERE requested_revision>applied_revision AND (retry_after IS NULL OR retry_after<=UTC_TIMESTAMP(6)) ORDER BY updated_at LIMIT 1");
             if(!scopes.isEmpty()){
@@ -317,6 +342,7 @@ public class FinanceLabelCosts {
                 if(!org.isBlank())repo.jdbc().update("UPDATE finance_label_state SET error_message=?,retry_after=DATE_ADD(UTC_TIMESTAMP(6),INTERVAL 1 MINUTE) WHERE organization_id=?",message,org);
             }catch(RuntimeException ignored){}
         }finally{
+            if(locked)activeWork=null;
             if(locked)try{repo.jdbc().update("UPDATE finance_label_worker_lock SET lease_token=NULL,lease_until=NULL WHERE id=1 AND lease_token=?",token);}catch(RuntimeException ignored){}
         }
     }
@@ -365,16 +391,18 @@ public class FinanceLabelCosts {
     void match(String org,String token){
         String cursor="";int row=0;
         boolean full=Boolean.TRUE.equals(repo.jdbc().queryForObject("SELECT rematch_all FROM finance_label_state WHERE organization_id=?",Boolean.class,org));
+        var initializedFiles=new HashSet<String>();
         for(;;){
             renew(token);
             var lines=repo.jdbc().queryForList("""
-                SELECT r.* FROM finance_label_invoice_rows r FORCE INDEX(%s) STRAIGHT_JOIN finance_label_imports i ON i.id=r.import_id
+                SELECT r.*,i.status import_status FROM finance_label_invoice_rows r FORCE INDEX(%s) STRAIGHT_JOIN finance_label_imports i ON i.id=r.import_id
                 WHERE r.organization_id=? AND i.status IN ('READY','PREPARED') AND r.matched_shop_id IS NULL
                   %s
                   AND (r.import_id>? OR (r.import_id=? AND r.source_row>?))
                 ORDER BY r.import_id,r.source_row LIMIT 500
                 """.formatted(full?"idx_label_match_cursor":"idx_label_unchecked_cursor",full?"":"AND r.match_checked=FALSE"),org,cursor,cursor,row);
             if(lines.isEmpty())break;
+            activeWork=new ActiveWork(org,text(lines.getFirst().get("import_id")),"MATCHING");
             var ids=lines.stream().map(r->text(r.get("order_id"))).filter(v->!v.isBlank()).distinct().toList();
             var candidates=new HashMap<String,List<Map<String,Object>>>();
             if(!ids.isEmpty()){
@@ -406,21 +434,59 @@ public class FinanceLabelCosts {
                 repo.jdbc().update("UPDATE finance_label_invoice_rows r JOIN ("+String.join(" UNION ALL ",Collections.nCopies(updates.size(),selected))+
                     ") m ON m.import_id=r.import_id AND m.source_row=r.source_row SET r.matched_shop_id=m.matched_shop_id,r.match_status=m.match_status,r.match_note=m.match_note,r.match_checked=TRUE"+
                     " WHERE r.matched_shop_id IS NULL AND r.match_revision=m.match_revision",updates.stream().flatMap(Arrays::stream).toArray());
-                // A prepared file has no previous bindings. Publish bounded progress without
-                // rescanning all source rows on every batch or on every browser poll.
-                var matched=new HashMap<String,Long>();
-                for(var update:updates)if(update[0]!=null)matched.merge(text(update[3]),1L,Long::sum);
-                for(var entry:matched.entrySet())repo.jdbc().update(
-                    "UPDATE finance_label_imports SET matched_count=matched_count+?,updated_at=UTC_TIMESTAMP(6) WHERE id=? AND status='PREPARED'",
-                    entry.getValue(),entry.getKey());
+                recordPreparedProgress(org,lines,updates,initializedFiles);
                 return null;
             });
             cursor=text(lines.getLast().get("import_id"));row=(int)number(lines.getLast().get("source_row"));
         }
     }
+    private void recordPreparedProgress(String org,List<Map<String,Object>> lines,List<Object[]> updates,Set<String> initialized){
+        var counts=new LinkedHashMap<String,int[]>();
+        for(int index=0;index<lines.size();index++){
+            var line=lines.get(index);
+            if(!"PREPARED".equals(line.get("import_status")))continue;
+            String file=text(line.get("import_id"));
+            var delta=counts.computeIfAbsent(file,ignored->new int[3]);
+            var statuses=List.of("MATCHED","UNMATCHED","REVIEW");
+            if(Boolean.TRUE.equals(line.get("match_checked"))||number(line.get("match_checked"))==1){
+                int previous=statuses.indexOf(text(line.get("match_status")));
+                if(previous>=0)delta[previous]--;
+            }
+            delta[statuses.indexOf(text(updates.get(index)[1]))]++;
+        }
+        for(var item:counts.entrySet()){
+            if(initialized.add(item.getKey())){
+                // A resumed or older prepared file can already have checked rows.
+                // Read its committed baseline once, after this batch's writes.
+                var checked=repo.jdbc().queryForMap("""
+                    SELECT COALESCE(SUM(match_status='MATCHED'),0) matched,
+                      COALESCE(SUM(match_status='UNMATCHED'),0) unmatched,COALESCE(SUM(match_status='REVIEW'),0) review
+                    FROM finance_label_invoice_rows FORCE INDEX(idx_label_unchecked_cursor)
+                    WHERE organization_id=? AND match_checked=TRUE AND import_id=?
+                    """,org,item.getKey());
+                repo.jdbc().update("""
+                    UPDATE finance_label_imports SET matched_count=?,unmatched_count=?,review_count=?,updated_at=UTC_TIMESTAMP(6)
+                    WHERE id=? AND organization_id=? AND status='PREPARED'
+                    """,checked.get("matched"),checked.get("unmatched"),checked.get("review"),item.getKey(),org);
+            }else{
+                var delta=item.getValue();
+                repo.jdbc().update("""
+                    UPDATE finance_label_imports SET matched_count=matched_count+?,unmatched_count=unmatched_count+?,
+                      review_count=review_count+?,updated_at=UTC_TIMESTAMP(6)
+                    WHERE id=? AND organization_id=? AND status='PREPARED'
+                    """,delta[0],delta[1],delta[2],item.getKey(),org);
+            }
+        }
+    }
     void reconcile(String org,long revision,String token){
+        activeWork=new ActiveWork(org,"","MATCHING");
+        try{publish(org,revision,token);}
+        finally{activeWork=null;}
+    }
+    private void publish(String org,long revision,String token){
         long sourceRevision=number(repo.jdbc().queryForObject("SELECT source_revision FROM finance_label_state WHERE organization_id=?",Long.class,org));
         match(org,token);renew(token);
+        activeWork=new ActiveWork(org,"","PUBLISHING");
         String generation=UUID.randomUUID().toString();
         // MySQL performs the indexed grouping, with disk-backed temporary tables as needed.
         // No order collection or full workbook is loaded into the application heap.

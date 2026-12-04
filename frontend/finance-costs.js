@@ -668,6 +668,37 @@
       const amountSummary=el('div',null,bar,'fc-order-amount-summary');amountSummary.setAttribute('role','status');
       const amountLabel=el('span','成本金额合计（人民币）',amountSummary);
       const amountValue=el('strong','查询中…',amountSummary),amountNote=el('small','按当前筛选汇总全部页',amountSummary);
+      const matchGaps=el('div',null,p.n,'fc-order-match-gaps');
+      matchGaps.hidden=true;
+      const inspectGaps=action(matchGaps,'查看待补齐原因',async()=>{
+        inspectGaps.disabled=true;
+        gapFeedback.textContent='正在统计当前范围的待补齐订单…';
+        try{
+          const {counts}=await context.request('/costs/orders/match-gaps?'+new URLSearchParams(selection));
+          if(run!==loadSequence||!matchGaps.isConnected)return;
+          const byReason=new Map(counts.map(({gap,orders})=>[gap,Number(orders)]));
+          const labels=[
+            ['MISSING_ORDER','原始订单待同步'],
+            ['NO_RESULT','尚无计算结果'],
+            ['QUEUED','排队或重算中'],
+            ['OTHER','其他资料待补'],
+            ['MISSING_WAREHOUSE','待确认成本仓'],
+            ['NO_MATCH','没有匹配到型号'],
+            ['MATCHED_NO_PRICE','已匹配型号，缺可用单价'],
+            ['MIXED','同单既缺单价也有未匹配商品'],
+            ['UNRECORDED_REASON','记录未注明原因']
+          ];
+          const total=counts.reduce((sum,row)=>sum+Number(row.orders),0);
+          gapFeedback.textContent=total===0?'当前范围没有待补齐订单。':
+            '共 '+format(total)+' 单 · '+labels.filter(([key])=>key==='NO_MATCH'||key==='MATCHED_NO_PRICE'||byReason.get(key)>0)
+              .map(([key,label])=>label+' '+format(byReason.get(key)||0)+' 单').join(' · ');
+          inspectGaps.textContent='刷新待补齐原因';
+        }catch(error){
+          gapFeedback.textContent='待补齐原因暂时无法读取，请重试。';
+        }finally{inspectGaps.disabled=false;}
+      },'fi-record-link');
+      const gapFeedback=el('span',null,matchGaps,'fc-inline-note');
+      gapFeedback.setAttribute('role','status');
       const content=el('div',null,p.n,'fc-order-results'),feedback=el('p','正在读取订单成本…',p.n,'fc-inline-note');
       const run=++loadSequence;let timer,busy=false,signature='',loaded=false;
       if(!selection.start||!selection.end||selection.start>selection.end){feedback.textContent='请选择完整日期范围，开始日期不能晚于结束日期。';amountValue.textContent='—';amountNote.textContent='请先选择有效日期';return;}
@@ -679,6 +710,7 @@
         if(run!==loadSequence||!p.n.isConnected)return;feedback.textContent='';
         const amount=result.costAmountSummary||(selection.costStatus==='ALL'?result.productCosts?.total:null);
         const pendingAmountCount=Number(amount?.pending_count||0),reviewAmountCount=Number(amount?.price_review_count||0);
+        matchGaps.hidden=selection.costStatus==='PRICE_REVIEW'||pendingAmountCount===0;
         const partial=pendingAmountCount+reviewAmountCount>0;
         const label=partial?'成本金额（已算部分 · 人民币）':'成本金额合计（人民币）';
         const value=amount?'¥ '+format(partial?amount.known_amount_cny:amount.amount_cny):'—';

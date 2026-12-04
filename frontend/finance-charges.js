@@ -102,26 +102,37 @@
       if(!state.group){el('p','请先在财务店铺管理建立分组。',content,'fi-empty');return;}
       if(!data){el('p','正在读取…',content);return;}
       const shown=data.filters||scope;
-      el('p','核对表合计：非零本金统计笔数，非零代刷费求和，覆盖全部查询页。',content,'fq-description');
-
-      const metrics=el('div',null,content,'fc-metrics');
-      const summary=data.sourceSummary;
-      for(const [name,value,note] of [
-        ['范围内刷单合计',summary?Number(summary.principal_rows).toLocaleString('zh-CN'):'待更新','本金原币非零的记录笔数'],
-        ['范围内刷单费合计（¥）',summary?money(summary.service_fee_cny):'待更新','代刷费非零金额求和（人民币）'],
-        ['累计已标记订单',data.marked?.orders||0],['来源待匹配 / 待核对',data.totals.unmatched||0]]){
+      const period=data.periodMarked;
+      el('p',`当前筛选 · 首次结算日期 ${shown.start} 至 ${shown.end} · 同一店铺的同一订单只计一次`,content,'fq-description');
+      const metrics=el('div',null,content,'fc-metrics fq-brush-metrics');
+      for(const [name,value] of [
+        ['已结算刷单订单',period?Number(period.orders).toLocaleString('zh-CN'):'待更新'],
+        ['已结算刷单费（¥）',period?money(period.service_fee_cny):'待更新']]){
         const box=el('div',null,metrics,'fc-metric');el('span',name,box);el('strong',value,box);
-        if(note)el('small',note,box);
       }
+      const principal=el('div',null,metrics,'fc-metric');
+      el('span','已结算本金（原币）',principal);
+      const currencies=period?.principal_by_currency;
+      if(!Array.isArray(currencies))el('strong','待更新',principal);
+      else if(!currencies.length)el('strong',period.principal_pending?'待核对':'—',principal);
+      else for(const row of currencies)el('strong',`${row.currency} ${money(row.amount)}`,principal);
+      if(Number(period?.principal_pending)>0)el('small',`${period.principal_pending} 笔本金或币种待核对`,principal);
+      if(Number(period?.conflicts)>0)el('p',`另有 ${period.conflicts} 笔已结算订单的费用待核对，上方金额仅含已确认费用。`,content,'fq-callout');
       el('p','刷单订单不计入经营汇总，刷单费单独统计。原始订单、结算及对账记录保留。',content,'fq-description');
-      el('p',`来源共 ${data.totals.records} 条，累计去重刷单费 ¥ ${money(data.marked?.service_fee_cny??0)}。上方两项合计与下方核对表使用相同的费用分组和订单编号查询，按来源行统计全部分页；平台、店铺及结算日期不筛除来源行。`,content,'fq-description');
-      if(data.periodMarked)el('p',`独立期间统计：首次结算日期 ${shown.start} 至 ${shown.end}，按所选平台、店铺已结算刷单 ${data.periodMarked.orders||0} 笔，去重刷单费 ¥ ${money(data.periodMarked.service_fee_cny??0)}。`,content,'fq-description');
-      if(canManage&&Number(data.totals.unmatched)>0)button(content,'重新匹配',async()=>{await request('/charges/rematch',{method:'POST',...json({groupId:state.group})});await refresh();});
-      if(Number(data.marked?.conflicts)>0)el('p',`${data.marked.conflicts} 笔订单存在不同刷单费来源，累计去重刷单费仅包含已确认部分，核对表合计保留各来源行金额；请核对并移除错误来源。`,content,'fq-callout');
-      const files=el('section',null,content,'fq-section');el('h4','导入文件',files);
-      table(files,['文件','来源行数','操作'],data.imports.map(f=>[f.source_name,f.row_count,canManage?button(null,'移除',()=>confirmRemoval('移除费用来源','只撤销这个文件的来源。同单仍有其他来源时保留标签；没有其他来源时自动恢复正常经营汇总。',()=>request('/charges/imports/'+encodeURIComponent(f.id)+'?'+new URLSearchParams({groupId:state.group}),{method:'DELETE'}))):'—']));
+      const files=el('section',null,content,'fq-section');el('h4','导入文件核对',files);
+      table(files,['文件','来源行数','代刷费合计（¥）','操作'],data.imports.map(f=>[
+        f.source_name,f.row_count,f.service_fee_cny==null?'待更新':money(f.service_fee_cny),
+        canManage?button(null,'移除',()=>confirmRemoval('移除费用来源','只撤销这个文件的来源。同单仍有其他来源时保留标签；没有其他来源时自动恢复正常经营汇总。',()=>request('/charges/imports/'+encodeURIComponent(f.id)+'?'+new URLSearchParams({groupId:state.group}),{method:'DELETE'}))):'—'
+      ]));
+      const importFee=data.totals.service_fee_cny;
+      el('p',`本组全部导入文件合计（含所有月份） · ${data.totals.records} 条 · ${importFee==null?'金额待更新':'¥'+money(importFee)}`,files,'fq-description');
+      el('p',`累计已标记订单 ${data.marked?.orders||0} 笔 · 累计去重刷单费 ¥${money(data.marked?.service_fee_cny??0)} · 待匹配／待核对 ${data.totals.unmatched||0} 条`,files,'fq-description');
+      if(canManage&&Number(data.totals.unmatched)>0)button(files,'重新匹配',async()=>{await request('/charges/rematch',{method:'POST',...json({groupId:state.group})});await refresh();});
+      if(Number(data.marked?.conflicts)>0)el('p',`${data.marked.conflicts} 笔订单存在不同刷单费来源。累计去重刷单费仅包含已确认费用，导入合计保留各来源行金额。`,files,'fq-callout');
       const orders=el('section',null,content,'fq-section');el('h4','订单核对',orders);
       options.numberSearch?.(orders,state.numbers,value=>{state.numbers=value;state.page=1;refresh();},'订单编号');
+      const summary=data.sourceSummary;
+      if(summary)el('p',`本次订单核对查询 · 本金非零 ${summary.principal_rows} 条 · 代刷费 ¥${money(summary.service_fee_cny)} · 覆盖全部分页`,orders,'fq-description fq-order-summary');
       table(orders,['订单编号','下单时间（店铺时区）','来源店铺','本金原币（核对用）','代刷费（¥）','匹配状态'],data.rows.map(r=>{
         const matched=r.match.matchStatus==='MATCHED',status=el('span',matched?'刷单':r.match.matchStatus==='REVIEW'?'待核对':'待匹配',null,matched?'fi-marketing-tag':'fi-status');
         status.title=r.match.matchNote+(r.marker?.source_count>1?' · 多文件同单只统计一次':'');const wrap=el('span',null);wrap.append(status);
@@ -141,12 +152,15 @@
       n.setAttribute('aria-pressed',String(state.tab===key));
     }
     const tools=el('div',null,toolbar,'fq-controls');
-    select(tools,'费用分组',groups.map(g=>[g.id,g.name]),state.group,async group=>{state.group=group;state.page=1;scope.shopId='';remember();renderShopOptions();data=null;drawContent();try{await refresh();}catch(e){feedback.textContent=e.message;}});
+    select(tools,'费用分组',groups.map(g=>[g.id,g.name]),state.group,group=>{state.group=group;scope.shopId='';renderShopOptions();changeScope();});
     templateLink(tools);
     if(canManage)primary=button(tools,'导入 Excel',()=>importFile(),'fi-primary');
     feedback=el('p','',root,'fc-feedback');feedback.setAttribute('role','status');
     const filters=el('div',null,root,'fi-filters');
-    const changeScope=async()=>{remember();state.page=1;try{await refresh();}catch(e){feedback.textContent=e.message;}};
+    const changeScope=async()=>{
+      remember();state.page=1;data=null;drawContent();
+      try{await refresh();}catch(e){feedback.textContent=e.message;}
+    };
     select(filters,'平台',[['','全部平台'],['SHOPEE','Shopee'],['TIKTOK_SHOP','TikTok Shop']],scope.platform,v=>{scope.platform=v;scope.shopId='';renderShopOptions();changeScope();});
     const shopSelect=select(filters,'店铺',[],'',v=>{scope.shopId=v;changeScope();});
     function renderShopOptions(){shopSelect.replaceChildren();for(const [v,t]of [['','全部店铺'],...shops.filter(s=>s.group_id===state.group&&(!scope.platform||s.platform===scope.platform)).map(s=>[s.id,s.display_name||s.name])])el('option',t,shopSelect).value=v;shopSelect.value=scope.shopId;}
@@ -160,7 +174,7 @@
           feedback.textContent=input.value?'开始日期不能晚于结束日期':'请选择完整的结算日期';
           input.value=scope[key];return;
         }
-        scope[key]=input.value;content.hidden=true;changeScope();
+        scope[key]=input.value;changeScope();
       };
     }
     content=el('section',null,root,'fi-card fq-content');

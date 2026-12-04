@@ -4,6 +4,10 @@ import assert from 'node:assert/strict';
 const {JSDOM}=await import(process.env.JSDOM_MODULE||'jsdom');
 const dom=new JSDOM('<main id="finance-page"></main>',{url:'https://example.test/#finance-costs',runScripts:'outside-only',pretendToBeVisual:true});
 const w=dom.window,d=w.document;
+const BrowserDate=w.Date;
+w.Date=class extends BrowserDate{
+  constructor(...args){super(...(args.length?args:['2026-11-24T16:30:00Z']));}
+};
 w.currentUser={organizationId:'org-a',userId:'user-a',permissions:['finance:view']};
 w.matchMedia=()=>({matches:false});
 w.ResizeObserver=class{observe(){}disconnect(){}};
@@ -151,10 +155,6 @@ w.FinanceWorkspace.reset();assert.equal(polls.size,0,'reset clears the polling t
 
 w.HTMLElement.prototype.getClientRects=function(){return this.isConnected?[{}]:[];};
 w.eval(await fs.readFile(new URL('../../frontend/finance-report-exports.js',import.meta.url),'utf8'));
-const BrowserDate=w.Date;
-w.Date=class extends BrowserDate{
-  constructor(...args){super(...(args.length?args:['2026-11-24T16:30:00Z']));}
-};
 w.FinanceCosts.openOrders({start:'2026-11-01',end:'2026-11-30',groupId:'group-a',kind:'SETTLED_ORDER'});
 w.FinanceWorkspace.enter('costs');await settle();
 for(const [label,value] of [['成本分组','group-a'],['结算结束日期','2026-11-25'],['结算开始日期','2026-11-01']]){

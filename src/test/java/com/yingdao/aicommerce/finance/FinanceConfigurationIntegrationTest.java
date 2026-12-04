@@ -85,6 +85,7 @@ class FinanceConfigurationIntegrationTest {
         if(version>=156)migration("V156__finance_ad_campaign_metadata.sql");
         if(version>=157)migration("V157__finance_projection_baseline_revisions.sql");
         if(version>=158)migration("V158__finance_shopee_gms_reference.sql");
+        migration("V225__finance_shopee_wallet_payments.sql");
         assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM finance_cost_sources",Integer.class));
         assertEquals(1,db.queryForObject("SELECT legacy_merged FROM finance_cost_sources WHERE id='old2'",Integer.class));
         assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM finance_cost_books",Integer.class),"legacy snapshots remain for audit");
@@ -99,6 +100,8 @@ class FinanceConfigurationIntegrationTest {
         for(String statement:sql.split(";"))if(!statement.isBlank())db.execute(statement);
     }
     @BeforeEach void setup(){
+        db.update("DELETE FROM finance_shopee_wallet_payments");
+        db.update("DELETE FROM finance_shopee_wallet_coverage");
         if(migratedThrough>=156)for(String table:List.of("finance_ad_campaign_metadata","finance_ad_campaign_jobs"))db.update("DELETE FROM "+table);
         for(String table:List.of("finance_shopee_ad_daily","finance_shopee_ad_grants","finance_shopee_ad_groups"))db.update("DELETE FROM "+table);
         for(String table:List.of("finance_ad_bc_stage","finance_ad_bc_costs","finance_ad_bc_sync"))db.update("DELETE FROM "+table);
@@ -716,7 +719,7 @@ class FinanceConfigurationIntegrationTest {
         assertEquals("u",db.queryForObject("SELECT user_id FROM finance_connections WHERE id=?",String.class,shop));
         assertEquals(original,service.shops(colleague).getFirst().get("group_id"));
         assertEquals(1,number(repo.details(colleague,filter,"ORDER",1,50).get("total")));
-        assertEquals(5,db.queryForObject("SELECT COUNT(*) FROM finance_sync_states WHERE checkpoint_json IS NOT NULL",Integer.class));
+        assertEquals(6,db.queryForObject("SELECT COUNT(*) FROM finance_sync_states WHERE checkpoint_json IS NOT NULL",Integer.class));
         assertEquals("finance-access",new TransactionTemplate(tx).execute(status->auth.connection(owner,shop)).tokens().accessToken());
         auth.persistGrant(colleague,MarketplacePlatform.SHOPEE,grant("10001"),otherGroup,shop);
         assertEquals(otherGroup,service.shops(owner).getFirst().get("group_id"));
@@ -857,12 +860,13 @@ class FinanceConfigurationIntegrationTest {
     @Test void authorizationIsIndependentEncryptedScopedAndStartsSyncAutomatically(){
         String id=connect(owner,false),second=connect(other,false);assertNotEquals(id,second);
         assertEquals(1,service.shops(owner).size());assertEquals(true,service.shops(owner).getFirst().get("enabled"));
-        assertEquals(5,service.syncStates(owner).size());
+        assertEquals(Set.of("ORDER","ORDER_LIVE","ORDER_REPAIR","REFUND","SETTLEMENT","SHOPEE_WALLET"),
+                service.syncStates(owner).stream().map(state->text(state.get("channel"))).collect(java.util.stream.Collectors.toSet()));
         assertThrows(BusinessException.class,()->service.ownedShop(other,id));
         String secret=db.queryForObject("SELECT access_token_encrypted FROM finance_connections WHERE id=?",String.class,id);assertNotEquals("finance-access",secret);
         assertEquals("finance-access",cipher.decrypt(secret,"org","finance-shop:u:"+id));
         assertThrows(IllegalStateException.class,()->cipher.decrypt(secret,"org","legacy"));
-        service.configure(owner,id,true,"PHP","Asia/Manila");assertEquals(5,service.syncStates(owner).size());
+        service.configure(owner,id,true,"PHP","Asia/Manila");assertEquals(6,service.syncStates(owner).size());
         assertEquals("commerce-secret-unchanged",db.queryForObject("SELECT secret FROM shop_credentials WHERE id='legacy'",String.class));
     }
     @Test void tiktokAuthorizationCreatesAllLanesAndReauthorizationPreservesActiveWork(){
@@ -1562,6 +1566,11 @@ class FinanceConfigurationIntegrationTest {
         repo.transaction(()->charges.upload(other,"other",foreign,chargeCsv("BRUSH-001","未匹配","88"),"foreign.csv"));
         var exact=charges.workspace(owner,group,1,null,"BRUSH-001");
         assertEquals(1,number(exact.get("recordTotal")));
+        var files=rows(exact.get("imports"));
+        assertEquals(1,files.size());
+        assertEquals("current.csv",files.getFirst().get("source_name"));
+        assertEquals(0,decimal(files.getFirst().get("service_fee_cny")).compareTo(decimal("18")),
+            "file totals include all its rows regardless of the exact order query and exclude other groups");
         assertEquals(1,number(map(exact.get("sourceSummary")).get("principal_rows")));
         assertEquals(0,decimal(map(exact.get("sourceSummary")).get("service_fee_cny")).compareTo(decimal("7")));
         var multiple=charges.workspace(owner,group,1,null,"BRUSH-001\nBRUSH-002");
@@ -1701,7 +1710,12 @@ class FinanceConfigurationIntegrationTest {
                 repo.save(owner,dated(shop,"SETTLEMENT",order+"-adjustment",order,"bill2",LocalDate.of(2026,10,4),"5",Map.of()));
             }
         }
-        repo.transaction(()->charges.upload(owner,"u",group,chargeCsv("marked","Shop period-charge","7"),"first.csv"));
+        String first=new String(chargeCsv("marked","Shop period-charge","7"),java.nio.charset.StandardCharsets.UTF_8);
+        int headerEnd=first.indexOf('\n')+1;
+        var source=new StringBuilder(first.substring(0,headerEnd));
+        for(int i=0;i<55;i++)source.append("missing-").append(i).append(",未匹配店铺,100,3\n");
+        source.append(first.substring(headerEnd));
+        repo.transaction(()->charges.upload(owner,"u",group,source.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8),"first.csv"));
         byte[] second=(new String(chargeCsv("marked","Shop period-charge","7"),java.nio.charset.StandardCharsets.UTF_8)+"\n").getBytes(java.nio.charset.StandardCharsets.UTF_8);
         repo.transaction(()->charges.upload(owner,"u",group,second,"second.csv"));
         repo.transaction(()->{worker.seedAndFill();worker.processBatch(50);return null;});
@@ -1712,6 +1726,14 @@ class FinanceConfigurationIntegrationTest {
             assertEquals(0,decimal(label.get("label_cost_cny")).compareTo(decimal(month==9?"2.5":"0")));
             assertEquals(month==9?1:0,number(marketing.get("orders")));
             assertEquals(0,decimal(marketing.get("service_fee_cny")).compareTo(decimal(month==9?"7":"0")));
+            var principal=rows(marketing.get("principal_by_currency"));
+            assertEquals(month==9?1:0,principal.size());
+            if(month==9){
+                assertEquals("PHP",principal.getFirst().get("currency"));
+                assertEquals(0,decimal(principal.getFirst().get("amount")).compareTo(decimal("100")));
+            }
+            assertEquals(0,number(marketing.get("principal_pending")));
+            assertEquals(List.of("marked","marked"),rows(response.get("rows")).subList(0,2).stream().map(x->text(x.get("order_id"))).toList());
             assertEquals(1,number(map(response.get("marked")).get("orders")),"lifetime and period statistics remain distinguishable");
         }
         repo.transaction(()->{charges.rematch(owner,"u",group);charges.rematch(owner,"u",group);return null;});

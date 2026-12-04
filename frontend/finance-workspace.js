@@ -4,7 +4,7 @@
   const root=document.getElementById('finance-page');if(!root)return;
   const colors=['#4263eb','#53a8c9','#9a85d8','#e4ac62','#e7828c','#8198be'];
   const postedAdLabel='广告费用（已入账）';
-  const routes={overview:'财务总览',live:'实时大屏',settlements:'结算中心',reconciliation:'对账中心',orders:'订单与退款',fees:'费用与调整','fee-records':'费用与调整','expense-ledger':'费用与调整',costs:'成本管理',ads:'广告分析',shops:'财务店铺管理'};
+  const routes={overview:'财务总览',live:'实时大屏',settlements:'结算中心',reconciliation:'对账中心',orders:'订单与退款',fees:'费用与调整','fee-records':'费用与调整','expense-ledger':'费用与调整',costs:'成本管理',ads:'广告分析','shopee-wallet':'Shopee 广告支出',shops:'财务店铺管理'};
   const kinds={ORDER:'订单',REFUND:'退款',SETTLEMENT:'结算明细',BILL:'结算账单',FEE:'平台费用',AD:'广告费用',AD_GMV:'GMV Max 分析',COST:'物流贴单成本',PENDING:'待结算'};
   const states={RATE_LIMITED:'限流等待重试',READY:'待同步',RUNNING:'同步中',SYNCING:'历史回补中',SUCCESS:'已同步',ERROR:'同步异常',ACTIVE:'已授权',TOKEN_EXPIRED:'授权过期',DISABLED:'已断开',SETTLED:'已结算',IMPORTED:'已导入',REPORTED:'平台报表',ACCEPTED:'已确认退款',PROCESSING:'处理中',REQUESTED:'申请中',JUDGING:'平台审核中',CLOSED:'已关闭',REFUND_PAID:'退款已支付',RETURN_OR_REFUND_REQUEST_COMPLETE:'退款已完成',RETURN_OR_REFUND_REQUEST_CANCEL:'退款已取消',RETURN_OR_REFUND_REQUEST_SUCCESS:'申请成功',AWAITING_BUYER_SHIP:'等待买家寄回',PARTIAL:'明细同步中',UNSETTLED:'预计待结算',MATCHED:'核对一致',MISSING:'缺少明细',DIFFERENCE:'金额有差异'};
   const orderStates={UNPAID:'待付款',ON_HOLD:'订单暂挂',CANCELLED:'已取消',CANCELED:'已取消',IN_CANCEL:'取消处理中',COMPLETED:'已完成',DELIVERED:'已送达',AWAITING_SHIPMENT:'待发货',AWAITING_COLLECTION:'待揽收',PARTIALLY_SHIPPING:'部分发货',PARTIALLY_SHIPPED:'部分发货',IN_TRANSIT:'运输中',READY_TO_SHIP:'待发货',PROCESSED:'已处理',RETRY_SHIP:'待重新发货',SHIPPED:'已发货',TO_CONFIRM_RECEIVE:'待确认收货',TO_RETURN:'待退货'};
@@ -460,13 +460,14 @@
     root.className='workspace-body finance-workspace';
     const head=el('header',null,root,'fi-head'),copy=el('div',null,head);
     el('span','FINANCE / ANALYTICS',copy,'fi-eyebrow');el('h1',routes[view],copy,'fi-title');
-    el('p',view==='shops'?'统一管理财务店铺、广告账户与数据同步。':view==='costs'?'管理商品成本、SKU 关系与订单核算口径。':view==='ads'?'按店铺与分组核对广告资金消耗，追溯每笔归属。':'看清每一笔收入、每一项费用，与每家店铺的经营表现。',copy,'fi-subtitle');
+    el('p',view==='shops'?'统一管理财务店铺、广告账户与数据同步。':view==='costs'?'管理商品成本、SKU 关系与订单核算口径。':view==='shopee-wallet'?'核对各店铺从卖家余额完成的付款。':view==='ads'?'按店铺与分组核对广告资金消耗，追溯每笔归属。':'看清每一笔收入、每一项费用，与每家店铺的经营表现。',copy,'fi-subtitle');
     const actions=el('div',null,head,'fi-actions');
     loadingIndicator(actions);
     if(view!=='shops')action('财务店铺管理','shop',actions,()=>navigate('shops'));
     action('刷新','refresh',actions,()=>{filters.fxSnapshot='';return load();});
     if(view==='shops'){if(canManage())action('连接店铺','plus',actions,()=>authorizeDialog(),'fi-primary');}
     else if(view==='expense-ledger'){action('成本管理','chart',actions,()=>navigate('costs'));}
+    else if(view==='shopee-wallet'){action('导出报表','download',actions,exportShopeeWallet);}
     else if(view==='ads'&&window.FinanceAdSpend){
       if(canManage())action('导入消耗报表','plus',actions,()=>window.FinanceAdSpend.importDialog(adSpendContext()));
       reportExportButton('导出三张表',actions,()=>globalThis.FinanceReportExports
@@ -491,9 +492,10 @@
     if(!['shops','costs','expense-ledger'].includes(view)&&!qianyiView()){
       const bar=el('div',null,root,'fi-filters');
       groupSelect(bar);
-      select(bar,'平台',[['','全部平台'],['SHOPEE','Shopee'],['TIKTOK_SHOP','TikTok Shop']],filters.platform,v=>selectFilters({platform:v,shopId:''}));
+      if(view==='shopee-wallet')select(bar,'平台',[['SHOPEE','Shopee']],'SHOPEE',()=>{}).disabled=true;
+      else select(bar,'平台',[['','全部平台'],['SHOPEE','Shopee'],['TIKTOK_SHOP','TikTok Shop']],filters.platform,v=>selectFilters({platform:v,shopId:''}));
       shopFilter(bar);
-      select(bar,'原币',[['',filters.displayCurrency==='CNY'?'全部币种':view==='ads'&&window.FinanceAdSpend?'全部原币（分币种展示）':'全部币种（人民币汇总）'],...(data?.currencies||[]).map(c=>[c,c])],filters.currency,selectCurrency);
+      select(bar,'原币',[['',filters.displayCurrency==='CNY'?'全部币种':view==='shopee-wallet'||view==='ads'&&window.FinanceAdSpend?'全部原币（分币种展示）':'全部币种（人民币汇总）'],...(data?.currencies||[]).map(c=>[c,c])],filters.currency,selectCurrency);
       const currencyToggle=el('div',null,bar,'fi-pills');currencyToggle.setAttribute('aria-label','金额展示币种');
       for(const [key,label] of [['ORIGINAL','原币'],['CNY','人民币 ¥']])button(label,currencyToggle,()=>selectFilters({displayCurrency:key})).setAttribute('aria-pressed',String(filters.displayCurrency===key));
       if(view==='orders'&&selectedKind==='ORDER')select(bar,'订单范围',[['ALL','全部订单（下单日期）'],['SETTLED','已结算订单（结算日期）']],orderScope,value=>{orderScope=value;page=1;load(true,true);});
@@ -504,16 +506,89 @@
         month.onchange=e=>selectMonth(e.currentTarget.value);
         button('上月整月',bar,()=>selectMonth(previousMonth()));
       }
-      const date=el('div',null,bar,'fi-date-range');el('span',allOrderView()?(detailNumbers()?'下单日期（编号查询不限日期）':'下单日期（店铺时区）'):view==='live'?'订单业务日':view==='ads'?'广告日期':'结算日期（店铺报表）',date);dateInput(date,'开始日期',filters.start,'start');el('span','—',date);dateInput(date,'结束日期',filters.end,'end');
+      const date=el('div',null,bar,'fi-date-range');el('span',allOrderView()?(detailNumbers()?'下单日期（编号查询不限日期）':'下单日期（店铺时区）'):view==='live'?'订单业务日':view==='ads'?'广告日期':view==='shopee-wallet'?'付款日期（店铺当地）':'结算日期（店铺报表）',date);dateInput(date,'开始日期',filters.start,'start');el('span','—',date);dateInput(date,'结束日期',filters.end,'end');
       const note=el('div',view==='ads'?'账单广告费按店铺报表日期，独立广告按广告账户报表日期；同步时间按北京时间显示。':'统计日期按店铺当地时间；同步时间按北京时间显示。',bar,'fi-calendar-note');note.setAttribute('role','note');
       const selected=data?.shops?.find(shop=>shop.id===filters.shopId);
       el('span',selected?' 当前店铺：'+selected.timezone+'。':' 多店铺分别取各自当地日期，再汇总。',note);
-      if(!allOrderView()&&view!=='ads')el('span',' 账单日期与付款时间分别保留；千易收货独立按北京时间。',note);
+      if(!allOrderView()&&!['ads','shopee-wallet'].includes(view))el('span',' 账单日期与付款时间分别保留；千易收货独立按北京时间。',note);
     }
     const state=el('div','正在读取财务数据…',root,'fi-state');state.setAttribute('role','status');state.setAttribute('aria-live','polite');
     return el('div',null,root,'fi-content');
   }
   function fxBasisLabel(fx){return fx?.mode==='HISTORICAL'?'业务日期历史汇率':'汇率口径待确认';}
+  const walletMoney=value=>value==null?'—':Number(value).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2});
+  function walletStatus(row){
+    if(row.sync_status==='AUTH_REQUIRED')return '待重新授权';
+    if(row.sync_status==='UNSUPPORTED')return '店铺类型暂不支持';
+    if(row.sync_status==='PAUSED')return '已暂停';
+    if(row.sync_status==='RATE_LIMITED')return '平台限流，等待重试';
+    if(row.sync_status==='ERROR')return '同步异常，等待重试';
+    if(row.date_complete)return '已覆盖';
+    if(row.covered_days)return '部分覆盖';
+    return ['RUNNING','SYNCING'].includes(row.sync_status)?'同步中':'待同步';
+  }
+  function shopeeWalletView(parent){
+    const report=data;
+    const metrics=el('div',null,parent,'fi-metrics fi-wallet-metrics');
+    const metric=(label,value,note)=>{
+      const box=el('section',null,metrics,'fi-metric');
+      el('span',label,box,'fi-metric-label');el('strong',value,el('div',null,box,'fi-metric-value'));
+      if(note)el('small',note,box,'fi-metric-note');
+    };
+    const amounts=report.totals.filter(row=>row.amount!=null);
+    const counted=report.summary.some(row=>row.payments!=null);
+    metric('已知付款金额',amounts.map(row=>walletMoney(row.amount)+' '+row.currency).join(' · ')||'—',
+      report.totals.some(row=>row.partial)?'部分日期或历史汇率待补':'');
+    metric('已完成付款笔数',counted?number(report.totals.reduce((total,row)=>total+Number(row.payments||0),0)):'—');
+    metric('完整覆盖店铺',number(report.coveredShops)+' / '+number(report.selectedShops));
+    const summary=card(parent,'按店铺查看','卖家余额付款按原始钱包流水核对。已完成的资金流出计入付款合计。',12);
+    table(summary.n,['店铺','站点','币种','付款金额','付款笔数','同步覆盖','数据状态','明细'],report.summary.map(row=>{
+      const open=button('查看明细',null,()=>{
+        const currency=filters.currency;
+        updateFilters({shopId:row.shop_id});filters.currency=currency;
+        return load(true,true);
+      },'fi-action-link');
+      open.setAttribute('aria-label',row.shop_name+'的付款明细');
+      const coverage=row.covered_days?row.covered_from+' 至 '+row.covered_to+' · '+row.covered_days+'/'+row.requested_days+' 天':'—';
+      const amount=walletMoney(row.amount)+(row.amount!=null&&(!row.date_complete||row.missing_rates)?'（已知部分）':'');
+      return [row.shop_name,row.region||'—',row.currency,amount,number(row.payments),coverage,walletStatus(row),open];
+    }),'当前筛选没有匹配的 Shopee 财务店铺。',report.summary.map(row=>row.shop_id+':'+row.currency));
+    if(filters.start<report.firstDay)footnote(parent,'钱包付款从 '+report.firstDay+' 起采集。');
+    if(!filters.shopId)return;
+    const detail=card(parent,'钱包付款明细','按店铺当地付款日期查询，保留官方原币金额和交易编号。',12);
+    table(detail.n,['付款时间（店铺当地）','交易编号','交易类型','交易说明','原币金额','显示金额','状态'],report.details.map(row=>[
+      dateTimeCell(row.occurred_at,row.timezone)||businessDate(row.business_date),row.transaction_id,row.transaction_type,
+      row.description||'—',walletMoney(row.amount)+' '+row.currency,
+      row.display_amount==null?'—':walletMoney(row.display_amount)+' '+(filters.displayCurrency==='CNY'?'CNY':row.currency),
+      ({COMPLETED:'已完成',PENDING:'待处理',INITIAL:'待处理',FAILED:'失败'})[row.status]||row.status,
+    ]),'所选范围尚无已同步的付款明细。',report.details.map(row=>row.transaction_id));
+    const controls=el('div',null,detail.n,'fi-pagebar');
+    el('span','共 '+number(report.detailCount)+' 笔 · 第 '+number(report.page)+' 页',controls);
+    const buttons=el('div',null,controls,'fi-actions');
+    button('上一页',buttons,()=>{page--;return load();}).disabled=report.page<=1;
+    button('下一页',buttons,()=>{page++;return load();}).disabled=report.page*report.pageSize>=report.detailCount;
+  }
+  async function exportShopeeWallet(){
+    const owner=financeIdentity(), selection=selectionKey(), range={...filters};
+    if(!owner||mountedView!==view||mountedSelection!==selection||reportDateError)return;
+    try{
+      const response=await fetch('/api/v1/finance/shopee-wallet/export?'+new URLSearchParams(range),{
+        credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(60000)
+      });
+      if(!response.ok){
+        let message='钱包付款导出失败，请重试。';
+        try{message=(await response.json()).message||message;}catch{}
+        throw Error(message);
+      }
+      const blob=await response.blob();
+      if(!active||!allowed()||financeIdentity()!==owner||selectionKey()!==selection)return;
+      const url=URL.createObjectURL(blob),link=el('a',null,root);
+      link.href=url;link.download='Shopee广告支出-'+range.start+'-'+range.end+'.xlsx';
+      link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),10000);
+    }catch(error){
+      if(active&&financeIdentity()===owner&&selectionKey()===selection)notify(error.name==='TimeoutError'?'导出超时，请缩小日期或店铺范围。':error.message,true);
+    }
+  }
   function stopMarketFx(){marketFxRun++;marketFxController?.abort();marketFxController=null;marketFxLoading=false;marketFxLoaded=false;}
   function resetMarketFx(){stopMarketFx();marketFx=null;marketFxError='';marketFxLoaded=false;marketFxOwner='';}
   function marketTime(value){if(/^\d{4}-\d{2}-\d{2}$/.test(String(value||'')))return value;const date=new Date(value);return value&&Number.isFinite(date.getTime())?date.toLocaleString('zh-CN',{timeZone:displayZone,hour12:false}):'未提供';}
@@ -1028,10 +1103,10 @@
     if(!allOrderView())trend(grid,(view==='settlements'?[selectedKind]:allowedKinds).map(k=>[k,kinds[k]]),routes[view]+'趋势',selectedKind==='PENDING'?'尚无结算日期，按订单日期显示预估净额':'按结算账单日期及当前展示币种统计',12);
     else footnote(parent,'按店铺时区的下单日期查询全部已抓取官方订单，包含已取消、未结算及跨月结算订单。首次结算日期单列；财务总览的收入、利润和成本仍按结算口径统计。');
     if(selectedKind==='FEE'){
-      const detail=card(parent,'已结算平台费用构成','正数为扣减，负数为补贴或返还；商家优惠与退款已计入销售收入',12);
+      const detail=card(parent,'已结算平台费用构成','正数为返还或补贴，负数为扣减。商家优惠与退款已计入销售收入。',12);
       reportExportButton('全体导出',detail.h,()=>globalThis.FinanceReportExports
         ?FinanceReportExports.submit('FEE_MATRIX',filters):globalThis.FinanceFeeExports?.open(),'FEE_MATRIX',{...filters});
-      table(detail.n,['费用项目','金额（'+(data.filters.displayCurrency||data.filters.currency)+'）','记录数'],(data.fees||[]).filter(r=>Number(r.amount)!==0).map(r=>[feeName(r.category),number(r.amount),number(r.records)]));
+      table(detail.n,['费用项目','金额（'+(data.filters.displayCurrency||data.filters.currency)+'）','记录数'],(data.fees||[]).filter(r=>Number(r.amount)!==0).map(r=>[feeName(r.category),number(-Number(r.amount)),number(r.records)]));
     }
     if(run!==generation)return;
     if(result.productCosts)data.productCosts=result.productCosts;
@@ -1062,7 +1137,7 @@
     button('下一页',controls,()=>{page++;load();}).disabled=page*result.pageSize>=result.total;
     footnote(parent,'此处保留包含刷单在内的平台完整流水，用于真实账单核对。按账单编号与币种精确匹配。缺少数据不会标记一致；这里核对平台结算，不确认银行到账。');
   }
-  const syncChannel=channel=>({ORDER_LIVE:'最新订单',ORDER:'历史订单',ORDER_REPAIR:'结算订单补齐'})[channel]||kinds[channel]||channel;
+  const syncChannel=channel=>({ORDER_LIVE:'最新订单',ORDER:'历史订单',ORDER_REPAIR:'结算订单补齐',SHOPEE_WALLET:'Shopee 钱包付款'})[channel]||kinds[channel]||channel;
   const syncExecution=state=>state.execution_state||state.status;
   const initialIncomplete=channels=>channels.some(s=>['ORDER','SETTLEMENT'].includes(s.channel)&&(s.initial_sync_complete===false||s.initial_sync_complete==null&&!s.last_success_at));
   function shopPreviousMonth(shop,channels){
@@ -1806,6 +1881,12 @@
         const response=await read('/workspace/query?'+query({view:'reconciliation',page:selectedPage,numbers,interactivePage:true}));if(run!==generation||!active)return;
         data=response;filters.currency=data.filters.currency||'';filters.fxSnapshot=data.fx?.id||'';
         reconciliation(shell(next),{...response.records,...response});
+      }else if(view==='shopee-wallet'){
+        const response=await read('/shopee-wallet?'+query({page:selectedPage}));
+        if(run!==generation||!active)return;
+        data=response;
+        filters.fxSnapshot=data.fx?.id||'';
+        shopeeWalletView(shell(next));
       }else if(view!=='shops'){
         // Start the chart download immediately; a slow chart component must not hold up rows.
         if(view!=='ads')ensureCharts().then(()=>{if(run===generation&&run===mountedGeneration&&active&&mountedView===view)paintCharts();})
@@ -1896,6 +1977,10 @@
       reportFilters={...filters};filters={...filters,displayCurrency:'CNY',currency:'',fxSnapshot:''};
     }else if(view!=='live'&&wasLive&&reportFilters){
       filters={...reportFilters,fxSnapshot:''};reportFilters=null;
+    }
+    if(view==='shopee-wallet'&&filters.platform!=='SHOPEE'){
+      const selected=data?.shops?.find(shop=>shop.id===filters.shopId);
+      updateFilters({platform:'SHOPEE',shopId:selected?.platform==='SHOPEE'?selected.id:''});
     }
     syncReportDateControls();active=true;page=1;load(true,true);
   },leave,reset};

@@ -36,10 +36,11 @@ class FlywayProductionChainMySqlTest {
                 """);
 
         var candidate = Flyway.configure().dataSource(dataSource).load();
-        assertEquals(27, candidate.migrate().migrationsExecuted);
+        assertEquals(28, candidate.migrate().migrationsExecuted);
         assertTrue(candidate.validateWithResult().validationSuccessful);
-        assertEquals("187", candidate.info().current().getVersion().getVersion());
-        assertEquals("V187__finance_label_period_member_index.sql", candidate.info().current().getScript());
+        assertEquals("225", candidate.info().current().getVersion().getVersion());
+        assertEquals("V225__finance_shopee_wallet_payments.sql", candidate.info().current().getScript());
+        assertEquals(5, jdbc.queryForObject("SELECT interval_seconds FROM finance_api_pacing WHERE platform='SHOPEE' AND channel='SHOPEE_WALLET'", Integer.class));
         var historyAfter = history(jdbc);
         assertEquals(historyBefore, historyAfter.subList(0, historyBefore.size()));
         assertEquals("retained template", jdbc.queryForObject(

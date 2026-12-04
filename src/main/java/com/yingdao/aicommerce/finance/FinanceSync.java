@@ -59,6 +59,10 @@ public class FinanceSync {
             catch(RuntimeException failure){org.slf4j.LoggerFactory.getLogger(getClass()).warn("Finance lease renewal deferred: {}",failure.getClass().getSimpleName());}
         },30,30,java.util.concurrent.TimeUnit.SECONDS);
         try{
+            if(FinanceShopeeWalletSync.CHANNEL.equals(row.get("channel"))){
+                new FinanceShopeeWalletSync(repo,marketplace).run(s,row,Instant.now());
+                return true;
+            }
             Map<String,Object> cp=row.get("checkpoint_json")==null?new LinkedHashMap<>():new LinkedHashMap<>(repo.read(text(row.get("checkpoint_json"))));
             Instant now=Instant.now();ZoneId zone=ZoneId.of(text(row.get("timezone")));
             boolean fresh=!cp.containsKey("from");
