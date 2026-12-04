@@ -68,7 +68,7 @@ final class ListingFixedAttributes {
         configured.forEach((key, value) -> {
             if (value == null || value.isBlank()) return;
             var found = properties.stream().filter(property -> matchesName(key, name.apply(property))).toList();
-            if (found.isEmpty()) throw invalid(platform, key, "不支持该字段");
+            if (found.isEmpty()) throw new MissingField(platform, key);
             if (found.size() > 1) {
                 var byOption = found.stream().filter(property -> optionMatches.test(property, key)).toList();
                 if (!byOption.isEmpty()) found = byOption;
@@ -88,6 +88,12 @@ final class ListingFixedAttributes {
             });
         }
         return result;
+    }
+
+    static final class MissingField extends BusinessException {
+        MissingField(String platform, String key) {
+            super(HttpStatus.CONFLICT, platform + " 类目不支持该字段，请核对模板属性「" + label(key) + "」");
+        }
     }
 
     private static BusinessException invalid(String platform, String key, String message) {

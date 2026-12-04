@@ -52,6 +52,14 @@ class TikTokShopOfficialPublishingProviderTest {
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.CsvSource({"false,6", "true,6", "false,30", "false,60", "false,72"})
     void oneV2ProductSendsAndReadsBackAllSkusOnFirstListing(boolean useAiTitle, int skuCount) {
+        verifyPrintListing(useAiTitle, skuCount, false);
+    }
+
+    @Test void confirmedSiblingLeafAndFixedAttributesReachListingCheckCreateAndReadback() {
+        verifyPrintListing(true, 60, true);
+    }
+
+    private void verifyPrintListing(boolean useAiTitle, int skuCount, boolean usePeer) {
         var authorization = mock(ShopAuthorizationService.class);
         var client = mock(TikTokShopOfficialClient.class);
         var skuMapper = mock(ProductCaptureSkuMapper.class);
@@ -122,6 +130,19 @@ class TikTokShopOfficialPublishingProviderTest {
             profile.put("fixedAttributes", Map.of("neckline", "Crew Neck"));
             request.put("printListingProfile", profile);
         }
+        if (usePeer) {
+            var history = mock(TikTokPrintCategoryEvidence.class);
+            org.springframework.test.util.ReflectionTestUtils.setField(provider, "printCategoryEvidence", history);
+            when(client.apiPost(eq("/product/202309/categories/recommend"), eq(connection), eq(Map.of()), anyMap()))
+                    .thenReturn(Map.of("data", Map.of("leaf_category_id", "600063")));
+            when(client.apiGet(eq("/product/202309/categories/600063/attributes"), anyString(), anyString(), anyMap()))
+                    .thenReturn(Map.of("data", Map.of("attributes", List.of())));
+            when(history.find(capture, connection, "shop-local", "v2", request))
+                    .thenReturn(new TikTokPrintCategoryEvidence.Peer("601302", "99"));
+            when(client.apiGet("/product/202309/products/99", "access-token", "shop-cipher", Map.of()))
+                    .thenReturn(Map.of("data", Map.of("id", "99", "category_chains",
+                            List.of(Map.of("id", "601302", "is_leaf", true)))));
+        }
         var boundary = mock(ProductPublishingProvider.ExternalCreateBoundary.class);
 
         var result = provider.publish(capture, "TIKTOK_SHOP", "shop-local", request, boundary);
@@ -129,7 +150,10 @@ class TikTokShopOfficialPublishingProviderTest {
             verify(client).apiPost(eq("/product/202309/categories/recommend"), eq(connection), eq(Map.of()),
                     org.mockito.ArgumentMatchers.argThat(body -> "Women Printed Short Sleeve Crew Neck Tee".equals(body.get("product_title"))
                             && "v2".equals(body.get("category_version"))));
-            assertThat(result.providerResponse()).containsEntry("categorySource", "TIKTOK_RECOMMEND_CATEGORY");
+            assertThat(result.providerResponse()).containsEntry("categorySource",
+                    usePeer ? "TIKTOK_VERIFIED_PRINT_PEER" : "TIKTOK_RECOMMEND_CATEGORY");
+            if (usePeer) assertThat(result.providerResponse()).containsEntry("categoryEvidenceProductId", "99")
+                    .containsEntry("recommendedCategoryId", "600063");
         } else {
             verify(client, org.mockito.Mockito.never()).apiPost(eq("/product/202309/categories/recommend"), any(), anyMap(), anyMap());
         }
@@ -139,6 +163,8 @@ class TikTokShopOfficialPublishingProviderTest {
         @SuppressWarnings("unchecked") ArgumentCaptor<Map<String, Object>> check = ArgumentCaptor.forClass(Map.class);
         verify(client).apiPost(eq("/product/202309/products/listing_check"), eq(connection), eq(Map.of()), check.capture());
         assertThat(check.getValue().get("skus")).isEqualTo(created.getValue().get("skus"));
+        assertThat(check.getValue().get("category_id")).isEqualTo(created.getValue().get("category_id"));
+        assertThat(check.getValue().get("product_attributes")).isEqualTo(created.getValue().get("product_attributes"));
         verify(boundary, times(1)).enter();
         assertThat(created.getValue()).containsEntry("category_id", "601302").containsEntry("save_mode", "LISTING").containsEntry("title",
                 useAiTitle ? "Women Printed Short Sleeve Crew Neck Tee" : capture.getTitle());

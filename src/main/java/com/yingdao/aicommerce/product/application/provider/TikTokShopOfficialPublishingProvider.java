@@ -53,6 +53,8 @@ public class TikTokShopOfficialPublishingProvider implements ProductPublishingPr
     private com.yingdao.aicommerce.product.application.ProductListingTitleService listingTitles;
     @org.springframework.beans.factory.annotation.Autowired
     private ShopeeAttributeResolver listingAttributeVision;
+    @org.springframework.beans.factory.annotation.Autowired
+    private TikTokPrintCategoryEvidence printCategoryEvidence;
     private final TikTokProductAttributeResolver attributeResolver;
     private final TikTokProductSizeChart sizeChartBuilder;
     private final TikTokShopListingCapabilityResolver listingCapabilityResolver;
@@ -171,10 +173,11 @@ public class TikTokShopOfficialPublishingProvider implements ProductPublishingPr
         if (recommendCategory || "LOCAL_REPLICATION".equals(listingCapability.listingMethod())) {
             requireAvailableCategory(connection, categoryId, categoryVersion);
         }
-        List<Map<String, Object>> productAttributes = attributeResolver.resolve(connection, capture,
-                categoryId, categoryVersion, request.get("productAttributes"), referenceImages,
-                templateOffer ? listingAttributeVision : null, ProductPrintListingProfile.material(request),
-                ProductPrintListingProfile.hasFixedAttributes(request) ? ProductPrintListingProfile.fixedAttributes(request) : null);
+        String recommendedId = categoryId;
+        var category = resolveCategoryAttributes(connection, capture, shopId, request, referenceImages, categoryId,
+                categoryVersion, recommendCategory && directListing);
+        categoryId = category.id();
+        var productAttributes = category.attributes();
         Map<String, Object> categoryRules = client.apiGet(
                 "/product/" + client.apiVersion() + "/categories/" + categoryId + "/rules",
                 connection.tokens().accessToken(), connection.shop().getShopCipher(),
@@ -255,7 +258,12 @@ public class TikTokShopOfficialPublishingProvider implements ProductPublishingPr
         receipt.put("apiVersion", client.apiVersion());
         receipt.put("categoryId", categoryId);
         receipt.put("categoryVersion", categoryVersion);
-        if (recommendCategory) receipt.put("categorySource", "TIKTOK_RECOMMEND_CATEGORY");
+        if (recommendCategory) receipt.put("categorySource", category.peer() == null
+                ? "TIKTOK_RECOMMEND_CATEGORY" : "TIKTOK_VERIFIED_PRINT_PEER");
+        if (category.peer() != null) {
+            receipt.put("recommendedCategoryId", recommendedId);
+            receipt.put("categoryEvidenceProductId", category.peer().productId());
+        }
         receipt.put("externalShopId", connection.shop().getExternalShopId());
         receipt.put("productId", productId);
         receipt.put("imageCount", uploaded.uploadedCount());
@@ -284,6 +292,32 @@ public class TikTokShopOfficialPublishingProvider implements ProductPublishingPr
             receipt.put("videoVerification", "CONFIRMED_BY_GET_PRODUCT");
         }
         return new PublishResult(productId, receipt);
+    }
+
+    record CategoryAttributes(String id, List<Map<String,Object>> attributes, TikTokPrintCategoryEvidence.Peer peer) {}
+
+    CategoryAttributes resolveCategoryAttributes(MarketplaceAccess.Connection connection, ProductCapture capture,
+                    String shopId, Map<String,Object> request, List<ProductCaptureImage> images,
+                    String id, String version, boolean autoPrintCategory) {
+        var fixed = ProductPrintListingProfile.hasFixedAttributes(request) ? ProductPrintListingProfile.fixedAttributes(request) : null;
+        var material = ProductPrintListingProfile.material(request);
+        var vision = ProductPrintListingProfile.templateOffer(request) ? listingAttributeVision : null;
+        try {
+            var attributes = attributeResolver.resolve(connection, capture, id, version, request.get("productAttributes"),
+                    images, vision, material, fixed);
+            return new CategoryAttributes(id, attributes, null);
+        } catch (ListingFixedAttributes.MissingField missing) {
+            if (!autoPrintCategory || fixed == null || fixed.isEmpty()) throw missing;
+            var peer = printCategoryEvidence.find(capture, connection, shopId, version, request);
+            if (peer == null || id.equals(peer.categoryId())) throw missing;
+            var product = client.apiGet("/product/" + client.apiVersion() + "/products/" + peer.productId(),
+                    connection.tokens().accessToken(), connection.shop().getShopCipher(), Map.of());
+            if (!TikTokPrintCategoryEvidence.confirms(peer, product)) throw missing;
+            requireAvailableCategory(connection, peer.categoryId(), version);
+            var attributes = attributeResolver.resolve(connection, capture, peer.categoryId(), version,
+                    request.get("productAttributes"), images, vision, material, fixed);
+            return new CategoryAttributes(peer.categoryId(), attributes, peer);
+        }
     }
 
     String recommendCategory(MarketplaceAccess.Connection connection, String title, String productName,
